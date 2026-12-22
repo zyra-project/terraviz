@@ -29,6 +29,7 @@ import type { Browser, Page } from 'playwright'
 import { gotoApp, launchBrowser, withScenePage } from './core/browser'
 import { installFixtures, type FixtureRule } from './core/fixtures'
 import { attachSignalCollectors } from './core/signals'
+import { TAP_VIDEO_ID, refuseVideoWithoutTap, tapVideoFixtures } from './core/tapToPlay'
 import {
   NOTICE_DATASET_ID,
   NOTICE_TOUR_ID,
@@ -901,6 +902,32 @@ const checks: Check[] = [
       // load finishing as well as focus not being dropped.
       await page.waitForFunction(() => ['play-btn', 'info-header'].includes(document.activeElement?.id ?? ''))
       assert(await page.locator('#error-message').isHidden(), 'the banner should stay down once the load succeeds')
+    },
+  },
+  {
+    // An iPhone can refuse to play or load a video until it is tapped. The
+    // play has to happen in the click itself, which unit tests cannot show
+    // for a browser: a wait before it would let the click run out.
+    name: 'a video the browser wants a tap for asks for one, and plays inside it',
+    fixtures: tapVideoFixtures(catalogFixtures()),
+    async run(page) {
+      await refuseVideoWithoutTap(page)
+      await page.setViewportSize({ width: 390, height: 844 })
+      await gotoApp(page, `/dataset/${TAP_VIDEO_ID}`)
+      const banner = page.locator('#error-message:not(.hidden)')
+      await banner.waitFor({ state: 'visible' })
+      const load = page.getByRole('button', { name: 'Load video' })
+      assert(await load.isVisible(), 'the banner should offer Load video')
+      const plays = (): Promise<string[]> => page.evaluate(() => (window as unknown as { __plays: string[] }).__plays)
+      const before = await plays()
+      assert(before.length === 1 && before[0] === 'refused', `one refused play, not a second try: ${before.join(', ')}`)
+
+      await load.click()
+      await banner.waitFor({ state: 'detached' })
+      // The load's own play(), which only the click's element is allowed.
+      await page.waitForFunction(() => (window as unknown as { __plays: string[] }).__plays.length > 2)
+      const after = (await plays()).slice(1, 3).join(', ')
+      assert(after === 'in a click, allowed since', `the click's own video should be the one that loads: ${after}`)
     },
   },
   {

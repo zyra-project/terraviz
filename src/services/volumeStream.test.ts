@@ -486,6 +486,33 @@ describe('VolumeStream: loading', () => {
     expect(h.loader.destroy).toHaveBeenCalledTimes(1)
   })
 
+  // A browser that wants a tap refuses the atlas as it refused the
+  // companion, so the tap's own player is handed over for it.
+  describe('with a player a tap has allowed to play', () => {
+    const allowed = (atlas: FakeVideo) => ({
+      createVideo: () => atlas as unknown as HTMLVideoElement,
+      loadStream: vi.fn(async () => {}),
+      onFatalError: () => {},
+      destroy: vi.fn(),
+    })
+
+    it('plays the atlas in it, and makes no other', async () => {
+      const atlas = new FakeVideo()
+      const player = allowed(atlas)
+      const h = harness({ player: player as unknown as AtlasLoader })
+      await h.stream.start()
+      expect(player.loadStream).toHaveBeenCalledWith(VOLUME_ATLAS_URL, atlas, false)
+      expect(h.stream.element).toBe(atlas)
+      expect(h.createLoader).not.toHaveBeenCalled()
+    })
+
+    it('ends it when the stream goes before it started', () => {
+      const player = allowed(new FakeVideo())
+      harness({ player: player as unknown as AtlasLoader }).stream.dispose()
+      expect(player.destroy).toHaveBeenCalledTimes(1)
+    })
+  })
+
   it('settles at once when disposed while a destroyed loader never answers', async () => {
     const h = harness()
     h.loader.loadStream.mockImplementation(() => new Promise<void>(() => {}))

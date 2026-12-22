@@ -24,6 +24,17 @@
     pointer-events: auto;
 }
 
+/* A request, not a failure: the browser wants a tap before it loads a
+   video. */
+#error-message.asks {
+    background: var(--glass-bg);
+    border: 1px solid var(--color-surface-border);
+}
+
+#error-message.asks #error-retry {
+    background: var(--color-accent-dark);
+}
+
 /* Some messages carry a web address, which has nowhere to break. */
 #error-text {
     font-size: calc(1rem * var(--ui-scale));
@@ -56,6 +67,15 @@
 #error-retry:hover,
 #error-dismiss:hover {
     background: rgba(0, 0, 0, 0.4);
+}
+
+#error-message.asks #error-retry:hover {
+    background: var(--color-accent-darker);
+}
+
+/* Lighter, not darker: this card is near black already. */
+#error-message.asks #error-dismiss:hover {
+    background: var(--color-surface-hover);
 }
 
 /* The accent ring is about 1.4:1 on the red card. */

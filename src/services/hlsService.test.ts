@@ -2,7 +2,7 @@
 // Copyright 2026 The Zyra Project
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { HLSService, capLevelForWidth, measuredBandwidthBps, selectRendition } from './hlsService'
+import { HLSService, capLevelForWidth, measuredBandwidthBps, playerFromTap, selectRendition } from './hlsService'
 import { until } from '../test-utils'
 
 // ---------------------------------------------------------------------------
@@ -155,6 +155,24 @@ describe('HLSService.createVideo', () => {
     const svc = new HLSService()
     const video = svc.createVideo()
     expect(svc.getVideo()).toBe(video)
+  })
+})
+
+describe('playerFromTap', () => {
+  it('plays its element in the same task, and lets the stream interrupt it', async () => {
+    const interrupted = Promise.reject(Object.assign(new Error('interrupted'), { name: 'AbortError' }))
+    const played = vi.spyOn(HTMLMediaElement.prototype, 'play').mockReturnValue(interrupted)
+    try {
+      const player = playerFromTap()
+      // Asserted before anything is awaited: the tap counts only for so long.
+      expect(played).toHaveBeenCalledTimes(1)
+      expect(played.mock.contexts[0]).toBe(player.getVideo())
+      // An unhandled rejection here would fail the run.
+      await interrupted.catch(() => {})
+      player.destroy()
+    } finally {
+      played.mockRestore()
+    }
   })
 })
 

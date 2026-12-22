@@ -16,7 +16,7 @@ import { ViewportManager, activePanelAnnouncement, type ViewLayout } from './ser
 // Vite bundles these into a single <link> in the production build.
 import './styles/index.css'
 
-import { HLSService } from './services/hlsService'
+import { HLSService, playerFromTap } from './services/hlsService'
 import { dataService, PreviewFetchError } from './services/dataService'
 import { formatDate, videoTimeToDate, dateToVideoTime, computeSiblingSyncCorrection, SIBLING_MIN_READY_STATE, SIBLING_HARD_SEEK_THRESHOLD_S, SIBLING_SEEK_EPS_S, verifySiblingTime, shownFrameTime, isSubDailyPeriod, getSunPosition, inferDisplayInterval } from './utils/time'
 import { logger } from './utils/logger'
@@ -155,7 +155,7 @@ import {
 import { resolveFrameQuery } from './utils/frames'
 import { initTourAuthoring } from './ui/tourAuthoring'
 import { bootstrapI18n } from './i18n/bootstrap'
-import { t } from './i18n'
+import { t, type MessageKey } from './i18n'
 import { VideoWaitError } from './utils/mediaReadiness'
 import { formatProbeReading } from './services/datasetProbe'
 import { initUiScale } from './services/uiScaleService'
@@ -1186,9 +1186,15 @@ class InteractiveSphere {
    * `frame` is false for a tour's load, whose own camera a framing ease
    * would cancel; `settles` is the globe's settled-move count when the
    * load began (`MapRenderer.cameraSettles`), before the companion's
-   * fetch, so a view chosen during that wait is not undone.
+   * fetch, so a view chosen during that wait is not undone. `takePlayer`
+   * gives the atlas a player of its own that a tap has allowed to play: a
+   * browser that refused the companion refuses the atlas too.
    */
-  private armDatasetVolume(slot: number, dataset: Dataset, options: { frame: boolean; settles?: number }): void {
+  private armDatasetVolume(
+    slot: number,
+    dataset: Dataset,
+    options: { frame: boolean; settles?: number; takePlayer?: () => HLSService | null },
+  ): void {
     this.dropDatasetVolume(slot, { restoreCompanion: true })
     this.viewports.setPanelVolumeNotice(slot, false)
     const volume = dataset.volume
@@ -1249,6 +1255,7 @@ class InteractiveSphere {
       },
       // A VR session shows the companion and stops frame callbacks.
       suspended: () => isVrActive(),
+      player: options.takePlayer?.(),
     })
     armed = {
       dataset,
@@ -1682,10 +1689,12 @@ class InteractiveSphere {
    * Load a dataset by ID onto the globe, tearing down any previous video
    * stream first. Safely ignores a superseded load. Says how it ended: the
    * error banner cannot, since another globe's load can put one up.
+   * `takePlayer` hands over the players a tap has allowed to play.
    */
   private async loadDataset(
     datasetId: string,
     trigger: import('./types').LoadTrigger = 'default',
+    takePlayer?: () => HLSService | null,
   ): Promise<LoadOutcome> {
     const gen = this.loadGeneration
     // Pinned, as `displayDataset` pins its own: another globe can be made
@@ -1721,7 +1730,7 @@ class InteractiveSphere {
 
     const isWanted = this.claimPanel(slot)
     try {
-      await this.displayDataset(datasetId, gen, isWanted, trigger, loadStartWall)
+      await this.displayDataset(datasetId, gen, isWanted, trigger, loadStartWall, takePlayer)
       if (gen !== this.loadGeneration) {
         logger.debug('[App] loadDataset superseded:', datasetId)
         return 'superseded'
@@ -1748,12 +1757,17 @@ class InteractiveSphere {
       logger.debug('[App] loadDataset failed:', datasetId, error)
       // Clean up any partially-created resources from the failed load
       this.cleanupPanelVideo(slot)
-      this.setError(
-        error instanceof VideoWaitError
-          ? t(error.kind === 'stuck' ? 'error.video.stuck' : 'error.video.slow')
-          : error instanceof Error ? error.message : 'Failed to load dataset',
-        () => { void this.retryDataset(datasetId, slot, trigger) },
-      )
+      const video = error instanceof VideoWaitError
+      const again = (): void => { void this.retryDataset(datasetId, slot, trigger, video) }
+      if (video && error.kind === 'refused') this.askForTap(again)
+      else {
+        this.setError(
+          video
+            ? t(error.kind === 'stuck' ? 'error.video.stuck' : 'error.video.slow')
+            : error instanceof Error ? error.message : 'Failed to load dataset',
+          again,
+        )
+      }
       return 'failed'
     }
   }
@@ -1791,6 +1805,7 @@ class InteractiveSphere {
     isWanted: () => boolean,
     trigger: import('./types').LoadTrigger = 'default',
     loadStartWall: number = Date.now(),
+    takePlayer?: () => HLSService | null,
   ): Promise<void> {
     const dataset = dataService.getDatasetById(datasetId)
     if (!dataset) throw new Error(`Dataset not found: ${datasetId}`)
@@ -1905,7 +1920,7 @@ class InteractiveSphere {
         try {
           result = await loadVideoDataset(
             dataset, targetRenderer, this.appState, this.isMobile, this.playback, loaderCallbacks,
-            { isPrimary, isWanted },
+            { isPrimary, isWanted, takePlayer },
           )
         } finally {
           this.videoLoadEnded(targetSlot)
@@ -1920,6 +1935,7 @@ class InteractiveSphere {
         this.armDatasetVolume(targetSlot, dataset, {
           frame: isPrimary() && !dataset.runTourOnLoad,
           settles: settlesAtStart,
+          takePlayer,
         })
         this.emitLayerLoaded(dataset, targetSlot, trigger, 'hls', Date.now() - loadStartWall)
       } else {
@@ -3192,26 +3208,48 @@ class InteractiveSphere {
   /** Display an error message in the error banner and log it. `retry`,
    *  when given, is offered beside the dismiss button as "Try again". */
   private setError(error: string, retry?: () => void): void {
-    this.appState.error = error
+    this.showBanner(error, { action: retry, label: 'error.retry', dismiss: 'error.dismiss.aria' })
+    logger.error('[App] Error:', error)
+  }
+
+  /** Ask for the tap or click the browser wants before it will load a
+   *  video. In the error banner's place but not its color: nothing has
+   *  gone wrong. */
+  private askForTap(load: () => void): void {
+    this.showBanner(t('error.video.refused'), {
+      action: load, label: 'error.video.load', dismiss: 'error.video.refused.dismiss.aria', asks: true,
+    })
+    logger.info('[App] The browser wants a tap before it loads this video')
+  }
+
+  private showBanner(
+    message: string,
+    options: { action?: () => void; label: MessageKey; dismiss: MessageKey; asks?: boolean },
+  ): void {
+    this.appState.error = message
     const errorEl = document.getElementById('error-message')
-    if (errorEl) {
-      const textEl = document.getElementById('error-text')
-      if (textEl) textEl.textContent = error
-      const retryBtn = document.getElementById('error-retry')
-      if (retryBtn) {
-        retryBtn.classList.toggle('hidden', !retry)
-        retryBtn.onclick = retry ?? null
-      }
-      errorEl.classList.toggle('hidden', !error)
-      const dismissBtn = document.getElementById('error-dismiss')
-      if (dismissBtn) {
-        dismissBtn.onclick = () => {
-          this.clearError()
-          this.focusGlobe()
-        }
+    if (!errorEl) return
+    errorEl.classList.toggle('asks', options.asks ?? false)
+    const textEl = document.getElementById('error-text')
+    if (textEl) textEl.textContent = message
+    const retryBtn = document.getElementById('error-retry')
+    if (retryBtn) {
+      // The markup's own keys move with the labels, as `helpUI` does it.
+      retryBtn.setAttribute('data-i18n', options.label)
+      retryBtn.textContent = t(options.label)
+      retryBtn.classList.toggle('hidden', !options.action)
+      retryBtn.onclick = options.action ?? null
+    }
+    errorEl.classList.toggle('hidden', !message)
+    const dismissBtn = document.getElementById('error-dismiss')
+    if (dismissBtn) {
+      dismissBtn.setAttribute('data-i18n-aria-label', options.dismiss)
+      dismissBtn.setAttribute('aria-label', t(options.dismiss))
+      dismissBtn.onclick = () => {
+        this.clearError()
+        this.focusGlobe()
       }
     }
-    logger.error('[App] Error:', error)
   }
 
   /** Take the error banner down. */
@@ -3226,9 +3264,15 @@ class InteractiveSphere {
     if (this.renderer instanceof MapRenderer) this.renderer.getMap()?.getCanvas().focus({ preventScroll: true })
   }
 
-  /** The error banner's "Try again": the same load, as a new one, on the
-   *  globe it failed on. */
-  private async retryDataset(datasetId: string, slot: number, trigger: import('./types').LoadTrigger): Promise<void> {
+  /** The error banner's "Try again" or "Load video": the same load, as a
+   *  new one, on the globe it failed on. Called inside the tap or click
+   *  itself, so that `video` can make its players there. */
+  private async retryDataset(
+    datasetId: string,
+    slot: number,
+    trigger: import('./types').LoadTrigger,
+    video: boolean,
+  ): Promise<void> {
     this.viewports.promoteToPrimary(slot)
     if (this.viewports.getPrimaryIndex() !== slot) {
       // A smaller layout has taken that globe away.
@@ -3236,7 +3280,10 @@ class InteractiveSphere {
       return
     }
     const gen = ++this.loadGeneration
-    const title = dataService.getDatasetById(datasetId)?.title
+    const dataset = dataService.getDatasetById(datasetId)
+    const title = dataset?.title
+    // One for the video, then one for a 3D volume's own.
+    const players = video ? [playerFromTap(), ...(dataset?.volume ? [playerFromTap()] : [])] : []
     this.announce(title ? t('viewport.panel.loadingDataset', { title }) : t('viewport.panel.loading'))
     // Another globe's load may have the loading screen up, with the banner
     // over it, and it stops short of taking it down now.
@@ -3244,7 +3291,9 @@ class InteractiveSphere {
     // The button is about to go, and focus with it: to the globe while
     // the dataset loads, then to its controls, or back to the button.
     this.focusGlobe()
-    const outcome = await this.loadDataset(datasetId, trigger)
+    const outcome = await this.loadDataset(datasetId, trigger, () => players.shift() ?? null)
+    // Any the load did not come to use.
+    for (const player of players.splice(0)) player.destroy()
     if (gen !== this.loadGeneration || outcome === 'superseded') return
     const failed = outcome === 'failed'
     if (!failed && title) this.announce(t('viewport.panel.loadedDataset', { title }))

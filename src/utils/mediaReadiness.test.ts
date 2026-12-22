@@ -274,6 +274,80 @@ describe('waitForDecodableFrame: slow or stuck', () => {
     expect(vi.getTimerCount()).toBe(0)
   })
 
+  /** An element whose `play()` the browser refuses for want of a tap. */
+  function refusing(): ReturnType<typeof fakeVideo> {
+    const video = fakeVideo('dead')
+    video.play = () => Promise.reject(Object.assign(new Error('no'), { name: 'NotAllowedError' }))
+    return video
+  }
+
+  // An iPhone that wants a tap refuses the play and never opens the
+  // player. More time does not help it, so the visitor is asked early.
+  it('gives a player the browser refused to play two seconds to open', async () => {
+    const never = new Promise<void>(() => {})
+    const run = wait({ timeoutMs: 20000, stuckAfterMs: 8000, mediaOpened: never, mediaArrived: never }, refusing())
+    await vi.advanceTimersByTimeAsync(1999)
+    expect(run.error).toBeNull()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(run.error?.kind).toBe('refused')
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('leaves the network its whole time when the player opened anyway', async () => {
+    let arrive = (): void => {}
+    const run = wait({
+      timeoutMs: 20000, stuckAfterMs: 8000,
+      mediaOpened: Promise.resolve(), mediaArrived: new Promise(r => { arrive = r }),
+    }, refusing())
+    await vi.advanceTimersByTimeAsync(19000)
+    expect(run.error).toBeNull()
+    arrive()
+    // And the picture its whole time after that.
+    await vi.advanceTimersByTimeAsync(7999)
+    expect(run.error).toBeNull()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(run.error?.kind).toBe('refused')
+  })
+
+  // The browser's own HLS and a single file never say when data came, and
+  // an iPhone that wants a tap may ask for none.
+  it('does not blame the network for a refused video that cannot say what arrived', async () => {
+    const run = wait({ timeoutMs: 20000, stuckAfterMs: 8000, mediaOpened: Promise.resolve() }, refusing())
+    await vi.advanceTimersByTimeAsync(7999)
+    expect(run.error).toBeNull()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(run.error?.kind).toBe('refused')
+  })
+
+  it('calls a refused video slow when it was the network that owed the next step', async () => {
+    const run = wait({
+      timeoutMs: 20000, stuckAfterMs: 8000, mediaOpened: Promise.resolve(), mediaArrived: new Promise(() => {}),
+    }, refusing())
+    await vi.advanceTimersByTimeAsync(20000)
+    expect(run.error?.kind).toBe('slow')
+  })
+
+  it('shows a refused video that loads anyway', async () => {
+    const run = wait({ timeoutMs: 20000, stuckAfterMs: 8000, mediaOpened: new Promise(() => {}) }, refusing())
+    await vi.advanceTimersByTimeAsync(1500)
+    run.video.fire('canplay')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(run.resolved).toBe(true)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  // hls.js interrupts a play by reattaching the element. That is not the
+  // browser asking for a tap.
+  it('gives an interrupted play the ordinary time', async () => {
+    const video = refusing()
+    video.play = () => Promise.reject(Object.assign(new Error('no'), { name: 'AbortError' }))
+    const run = wait({ timeoutMs: 20000, stuckAfterMs: 8000, mediaOpened: new Promise(() => {}) }, video)
+    await vi.advanceTimersByTimeAsync(7999)
+    expect(run.error).toBeNull()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(run.error?.kind).toBe('stuck')
+  })
+
   it('stops that clock when the player opens', async () => {
     const run = wait({
       timeoutMs: 20000, stuckAfterMs: 8000,

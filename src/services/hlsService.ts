@@ -223,6 +223,20 @@ export function capLevelForWidth(widths: readonly number[], maxWidth: number): n
   return cap
 }
 
+/**
+ * A player made and played inside a tap or a click, which is what a
+ * browser that refuses to play by itself wants. Called in the event's own
+ * task: an iPhone counts a tap for a few seconds, and a load on a slow
+ * connection can take longer than that to reach its `play()`. The element
+ * has nothing to play yet, so this `play()` only marks it as allowed: it
+ * stays pending, or is interrupted once a stream is attached.
+ */
+export function playerFromTap(): HLSService {
+  const player = new HLSService()
+  void player.createVideo().play()?.catch(() => { /* interrupted, or refused even here */ })
+  return player
+}
+
 export class HLSService {
   private hls: Hls | null = null
   /**

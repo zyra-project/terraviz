@@ -122,6 +122,11 @@ export interface DatasetLoaderOptions {
    * `LoadSupersededError` instead. Default: yes.
    */
   isWanted?: () => boolean
+  /**
+   * A player the visitor's tap has allowed to play (`playerFromTap`), for
+   * a load that is the answer to one. The load that takes it owns it.
+   */
+  takePlayer?: () => HLSService | null
 }
 
 /** A load that ended because nobody wants it any more (`isWanted`). Not
@@ -386,7 +391,8 @@ async function showFirstFrame(
   await openInTime(openVideoSource(source, hlsService, video, isMobile), video, { onlyWhileVisible: true })
   await waitForDecodableFrame(video, {
     mediaOpened: hlsService.mediaOpened,
-    mediaArrived: hlsService.mediaArrived,
+    // The other two never say when data came.
+    mediaArrived: hlsService.getPlayerPath() === 'mse' ? hlsService.mediaArrived : undefined,
     downloadHeld: () => hlsService.getStreamStage() === 'held',
     stuckAfterMs,
     onlyWhileVisible: true,
@@ -438,7 +444,7 @@ export async function loadVideoDataset(
   options: DatasetLoaderOptions = {},
 ): Promise<{ hlsService: HLSService; videoTexture: VideoTextureHandle }> {
   const isWanted = options.isWanted ?? (() => true)
-  let hlsService = new HLSService()
+  let hlsService = options.takePlayer?.() ?? new HLSService()
   let video = hlsService.createVideo()
 
   // Everything below is inside a `try` because `hlsService` reaches
@@ -459,7 +465,8 @@ export async function loadVideoDataset(
       reportNoFrame(err, 1, hlsService, video)
       // Only a stuck player is tried again, and only hls.js's, the one
       // path that can tell. A slow download would start over from
-      // nothing, with hls.js already retrying it.
+      // nothing, with hls.js already retrying it, and a browser that
+      // refused the first player for want of a tap refuses the second.
       if (err.kind !== 'stuck' || hlsService.getPlayerPath() !== 'mse') throw err
       // A fresh element and a fresh MediaSource, since nothing says which
       // of them is stuck. The first is destroyed before the second
@@ -472,8 +479,12 @@ export async function loadVideoDataset(
         await showFirstFrame(source, hlsService, video, isMobile, VIDEO_LOAD_TIMEOUT_MS)
       } catch (again) {
         if (!isWanted()) throw new LoadSupersededError()
-        if (again instanceof VideoWaitError) reportNoFrame(again, 2, hlsService, video)
-        throw again
+        if (!(again instanceof VideoWaitError)) throw again
+        reportNoFrame(again, 2, hlsService, video)
+        // The first player was allowed to play and stuck, so asking for a
+        // tap would ask for what the visitor has just given: only a player
+        // made in the tap is allowed, and the second was not.
+        throw again.kind === 'refused' ? err : again
       }
     }
     if (!isWanted()) throw new LoadSupersededError()
