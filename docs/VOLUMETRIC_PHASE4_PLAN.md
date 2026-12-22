@@ -1677,15 +1677,16 @@ measure against.
   pixel buffer), and the pass check's picks are
   asked again each frame until they land (a pick whose reads never land
   fails the case).
-- **Measured on a device: in progress.** The spike page (`march.html`)
-  has a `readback=sync|pbo` mode that reads what a moving pointer reads
-  (one 33 × 33 rectangle a level, 15 levels, moved each time) every 6
-  frames while the stream plays at 64 steps, and reports the time in
-  the reading call, the copy out, and frames to land; the start page's
+- **Measured on a device.** The spike page (`march.html`) has a
+  `readback=sync|pbo` mode that reads what a moving pointer reads (one
+  33 × 33 rectangle a level, 15 levels, moved each time) every 6 frames
+  while the stream plays at 64 steps, and reports the time in the
+  reading call, the copy out, and frames to land; the start page's
   "Run the readout's reads" runs the 4K control and the native 8K
-  encode with no reads, reads that wait and reads that do not. First
-  pass, desktop Chrome 159 on an RTX 4090 Laptop (ANGLE D3D11, 60 Hz),
-  2026-12-21, one run each:
+  encode with no reads, reads that wait and reads that do not. All on
+  desktop Chrome 159 on an RTX 4090 Laptop (ANGLE D3D11) and its 60 Hz
+  panel, 2026-12-21 and 22. First pass, as first built (one buffer a
+  rectangle), one run each:
 
   | Encode | Reads | In the call (ms, median / p95 / max) | Copy out (ms, median / p95 / max) | Frames to land (median / max) |
   |---|---|---|---|---|
@@ -1694,27 +1695,73 @@ measure against.
   | native 8K | wait | 5.6 / 28.2 / 166 | — | — |
   | native 8K | do not wait | 0.1 / 0.2 / 0.2 | 1.2 / 18.8 / 39.0 | 2 / 4 |
 
-  No read gave up, failed or was skipped. The reading call stopped
-  waiting, as built. **The copy out did not come free**: on the 4K
-  control it cost 18 ms of main thread a read, against 23 for the read
-  that waits. Counting both halves, reading later costs less at every
-  percentile (the native encode's worst read 166 ms to 39), but not the
-  near nothing this phase set out for. The working guess is Chrome's
-  GPU process: each `getBufferSubData` is a round trip that waits for
-  everything queued ahead of it there, and the page made 15 a read, as
-  `collectReads` makes one a rectangle. Two things this pass could not
-  settle. The page's frame intervals come from the browser's frame
-  timestamps, which showed neither stall (p95 16.9 ms with every sixth
-  frame waiting 23 ms); and the native encode lost more video frames by
-  the browser's count with reads that do not wait (71 against 17 with
-  none and 22 with reads that wait), from one run each, on a stream
-  whose count had already moved from 43 (Dec 14) to 120 today with no
-  reads. The page now times intervals and each callback by
-  `performance.now()`, splits the copy into its first round trip and
-  the rest, counts Chrome's long animation frames, adds two ways to copy
-  out (one buffer a read, `pack=1`; the copy in a task after the frame,
-  `collect=task`) and runs everything twice. The numbers go here before
-  4e-3 is called done.
+  The reading call stopped waiting, but the copy out cost 18 ms of main
+  thread a read on the 4K control, against 23 for the read that waits.
+  Three diagnostics the page gained since then found where that went:
+  - **The copy itself does not have to wait.** `probe=heavy` queues a
+    draw that keeps the GPU busy just before the copy, then times a
+    one-pixel read of that draw after it. In a freshly started Chrome
+    the copy took 0.3 to 1.0 ms and the wait moved to the one-pixel
+    read, which is Chrome serving the copy from what it brought back
+    behind the fence; with one buffer a batch (`pack=1`) the 4K copy
+    was 0.3 to 0.8 ms median at any window size.
+  - **The frame went to the atlas's other calls.** On the 4K encode the
+    first call in a frame that waits on Chrome's GPU process paid about
+    a frame (0.3 ms on the native encode). Made as the atlas first made
+    them (`atlascalls=each`), the row-length `getParameter`s cost
+    16.8 ms median and the status checks 7.1, with 38 late frames; with
+    the status checked once (`once`), the queries alone still cost
+    16.7 ms. That is what "Nothing on the way waits" above removed.
+  - **A long-running Chrome paid a frame on every copy.** The PC
+    owner's own Chrome, open since before the tests, paid 16.8 to
+    16.9 ms on every copy at 100 % zoom and in a Guest window alike
+    (so neither zoom nor profile); quit and reopened, the same link
+    paid 0.4 ms median, 0.9 at p95. The page reports the same build,
+    GPU and ANGLE renderer in both. What puts a Chrome in that state is
+    not known: a display unplugged while it ran is a guess (Windows
+    still listed the 4090 driving a 4K display no longer attached).
+    Visitors keep Chrome open for days, which is why the copy out stays
+    one call a batch.
+
+  Then the read path as built (`atlascalls=kept`, the calls the atlas
+  now makes: only values Chrome answers itself, the status checked
+  once) against the two earlier ones, reads that wait, and no reads:
+  two passes of each, the second in reverse order, a freshly started
+  Chrome for each page, 78 to 80 reads a run, none given up, failed or
+  skipped. Pass 1 ‖ pass 2; times in ms:
+
+  | Encode | Reads | In the call (median / p95 / max) | Copy out (median / p95) | Late frames | Dropped (browser) |
+  |---|---|---|---|---|---|
+  | 4K control | none | — | — | 1 ‖ 1 | 1 ‖ 1 |
+  | 4K control | wait | 22.4 / 32.0 / 80.0 ‖ 21.9 / 27.7 / 55.3 | — | 32 ‖ 18 | 2 ‖ 1 |
+  | 4K control | **as built** | **0.0 / 0.1 / 0.8 ‖ 0.1 / 0.2 / 0.8** | 0.6 / 17.2 ‖ 0.9 / 17.2 | **1 ‖ 2** | 1 ‖ 2 |
+  | 4K control | status once, queries | 1.0 / 16.9 / 17.3 ‖ 16.8 / 18.0 / 33.4 | 0.7 / 16.9 ‖ 0.8 / 17.1 | 2 ‖ 2 | 1 ‖ 2 |
+  | 4K control | as first built | 24.6 / 27.5 / 39.4 ‖ 4.6 / 10.5 / 36.8 | 0.6 / 10.8 ‖ 0.4 / 1.1 | 41 ‖ 2 | 0 ‖ 2 |
+  | native 8K | none | — | — | 34 ‖ 119 | 28 ‖ 10 |
+  | native 8K | wait | 4.5 / 24.7 / 109 ‖ 3.7 / 35.2 / 116 | — | 47 ‖ 30 | 20 ‖ 19 |
+  | native 8K | **as built** | **0.0 / 0.1 / 0.9 ‖ 0.1 / 0.1 / 1.0** | 0.3 / 1.3 ‖ 0.3 / 0.8 | **40 ‖ 44** | 21 ‖ 14 |
+  | native 8K | status once, queries | 0.8 / 17.9 / 59.0 ‖ 0.7 / 17.2 / 36.2 | 0.3 / 16.7 ‖ 0.3 / 13.8 | 75 ‖ 71 | 53 ‖ 51 |
+  | native 8K | as first built | 3.9 / 28.6 / 68.8 ‖ 3.8 / 22.4 / 109 | 0.2 / 1.0 ‖ 0.2 / 11.4 | 27 ‖ 59 | 17 ‖ 29 |
+
+  As built, the reading call is 0.0 to 0.1 ms median and at most 1 ms
+  on both encodes in both passes, and every read landed within 3
+  frames. On the 4K control it ran 1 and 2 late frames, the same as no
+  reads at all; on the native encode 40 and 44, inside the 34 to 119
+  that decoding alone ran. The earlier call patterns are bimodal from
+  one fresh Chrome to the next (the row-length query 0.7 to 1.0 ms
+  median in one launch, a full frame on every read in another), which
+  is why the first pass could not be read from one run, and why a
+  call that does not wait is worth more than a call that usually does
+  not. **What is left** is the copy out's tail on the 4K control:
+  17.2 ms at p95 in both passes, so at least one copy in twenty still
+  waits a frame in a fresh Chrome, and in a long-running one, every
+  copy did. It is one call a batch, made in the layer's own animation
+  frame, a frame or two after the ask; not chased further in 4e-3.
+  Not measured: the iPhone and the Quest, where the same code runs and
+  Phase 0's header reads waited 17 to 18 ms on the iPhone. The run
+  files are on the PC that served them (`results/`, device
+  `desktop-chrome-console`, passes 10 and 11; the owner's runs under
+  `desktop-chrome-zoom100`, `-guest` and `-restarted`).
 - **Not changed.** `readShown` stays, for the parity harness and as the
   fallback above. `?vrStats`'s readout time now counts the issuing
   call; the copy out is inside `march`.
