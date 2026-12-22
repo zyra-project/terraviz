@@ -34,6 +34,82 @@ export const VIDEO_LOAD_TIMEOUT_MS = 20000
 export const VIDEO_END_THRESHOLD = 0.05
 
 /**
+ * How long a video whose data has arrived may go without a frame before
+ * the player, rather than the connection, is taken to be the problem.
+ *
+ * Counted from the first fragment's download, not from the start of the
+ * load, so a slow connection never trips it. Of 153 video loads the app
+ * reported in the 90 days to 2026-12-22, 95% took under 6.4 s from the
+ * click to the picture, download included, so 8 s after the download is
+ * well past an ordinary start.
+ */
+export const VIDEO_STUCK_AFTER_MS = 8000
+
+/**
+ * Why a wait for a first frame ended without one: `slow`, no video data
+ * arrived in time, or `stuck`, the data arrived and the browser never
+ * made a frame of it.
+ */
+export type VideoWaitFailure = 'slow' | 'stuck'
+
+/** A wait for a first frame that ended without one. */
+export class VideoWaitError extends Error {
+  constructor(
+    readonly kind: VideoWaitFailure,
+    /** The name of the error the nudge's `play()` was refused with, or null. */
+    readonly playRefusal: string | null = null,
+    /** Whether the page was out of sight at any point in the wait. */
+    readonly wasHidden = false,
+  ) {
+    super(kind === 'stuck'
+      ? 'Video downloaded but the browser never showed a frame of it'
+      : 'Video took too long to load — check your connection and try again')
+    this.name = 'VideoWaitError'
+  }
+}
+
+export interface WaitForFrameOptions {
+  timeoutMs?: number
+  pauseWhenReady?: boolean
+  /**
+   * Settles when the first of the video's data has arrived
+   * (`HLSService.mediaArrived`). Without it, or where it never settles
+   * (the native and progressive paths), data counts as arrived if the
+   * element has any of it buffered when the wait gives up.
+   */
+  mediaArrived?: Promise<void>
+  /** With `mediaArrived`: give up as `stuck` this long after it, rather
+   *  than at `timeoutMs`. For a caller that will try again. */
+  stuckAfterMs?: number
+  /**
+   * Count only an unbroken stretch of the page being in sight. A browser
+   * may hold back a hidden page's media, and iOS suspends the page
+   * outright, so a visitor who follows a link and goes back to the app
+   * it came from would otherwise return to a failure nothing caused.
+   * Off by default: an output window may never report itself visible,
+   * and must still fail.
+   */
+  onlyWhileVisible?: boolean
+}
+
+/** Call `onExpire` after `ms`; with `onlyWhileVisible`, after `ms` of the
+ *  page being in sight without a break. Returns the cancel. */
+function startDeadline(ms: number, onlyWhileVisible: boolean, onExpire: () => void): () => void {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const restart = (): void => {
+    clearTimeout(timer)
+    if (onlyWhileVisible && document.visibilityState === 'hidden') return
+    timer = setTimeout(onExpire, ms)
+  }
+  restart()
+  if (onlyWhileVisible) document.addEventListener('visibilitychange', restart)
+  return () => {
+    clearTimeout(timer)
+    if (onlyWhileVisible) document.removeEventListener('visibilitychange', restart)
+  }
+}
+
+/**
  * Wait until `video` holds a frame the texture path can upload.
  *
  * The obvious shape — listen for `canplay`, time out — **deadlocks on
@@ -70,32 +146,67 @@ export const VIDEO_END_THRESHOLD = 0.05
  */
 export function waitForDecodableFrame(
   video: HTMLVideoElement,
-  options: { timeoutMs?: number; pauseWhenReady?: boolean } = {},
+  options: WaitForFrameOptions = {},
 ): Promise<void> {
-  const { timeoutMs = VIDEO_LOAD_TIMEOUT_MS, pauseWhenReady = false } = options
+  const {
+    timeoutMs = VIDEO_LOAD_TIMEOUT_MS,
+    pauseWhenReady = false,
+    mediaArrived,
+    stuckAfterMs,
+    onlyWhileVisible = false,
+  } = options
   if (video.readyState >= 3) return Promise.resolve()
 
   return new Promise<void>((resolve, reject) => {
-    const timer = setTimeout(() => {
+    let settled = false
+    let arrived = false
+    let playRefusal: string | null = null
+    let wasHidden = typeof document !== 'undefined' && document.visibilityState === 'hidden'
+    const cancels: Array<() => void> = []
+
+    // Every timer and listener goes on either outcome, rather than being
+    // left to fire into a settled promise: the reject is harmless by
+    // then, but a live 20 s timer per load is not nothing on a tour
+    // stepping through datasets.
+    const settle = (): void => {
+      settled = true
       video.removeEventListener('canplay', onCanPlay)
-      reject(new Error('Video took too long to load — check your connection and try again'))
-    }, timeoutMs)
+      for (const cancel of cancels) cancel()
+    }
+    const giveUp = (): void => {
+      if (settled) return
+      settle()
+      const hasData = arrived || video.buffered.length > 0
+      reject(new VideoWaitError(hasData ? 'stuck' : 'slow', playRefusal, wasHidden))
+    }
 
     function onCanPlay(): void {
-      video.removeEventListener('canplay', onCanPlay)
-      // Cleared rather than left to fire into a settled promise: the
-      // reject is harmless by then, but a live 20 s timer per load is
-      // not nothing on a tour stepping through datasets.
-      clearTimeout(timer)
+      settle()
       if (pauseWhenReady) video.pause()
       resolve()
     }
+
+    if (typeof document !== 'undefined') {
+      const noteHidden = (): void => {
+        if (document.visibilityState === 'hidden') wasHidden = true
+      }
+      document.addEventListener('visibilitychange', noteHidden)
+      cancels.push(() => document.removeEventListener('visibilitychange', noteHidden))
+    }
+    cancels.push(startDeadline(timeoutMs, onlyWhileVisible, giveUp))
+    void mediaArrived?.then(() => {
+      if (settled) return
+      arrived = true
+      if (stuckAfterMs !== undefined) cancels.push(startDeadline(stuckAfterMs, onlyWhileVisible, giveUp))
+    })
 
     video.addEventListener('canplay', onCanPlay)
     // Muted so no autoplay policy has grounds to refuse. Sound is the
     // caller's to turn on afterwards: the web output's address may.
     video.muted = true
-    void video.play().catch(() => {})
+    void video.play().catch((e: unknown) => {
+      playRefusal = e instanceof Error && e.name ? e.name : 'unknown'
+    })
   })
 }
 

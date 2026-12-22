@@ -23,6 +23,13 @@ function reportToAnalytics(err: Error): void {
   void import('../analytics').then(m => m.reportError('hls', err)).catch(() => {})
 }
 
+/**
+ * What plays a load: hls.js through Media Source Extensions, the
+ * browser's own HLS, or a single file. They fail differently, and only
+ * the first says when its data has arrived.
+ */
+export type PlayerPath = 'mse' | 'native' | 'file'
+
 export interface VideoProxyFile {
   quality: string
   width?: number
@@ -238,6 +245,19 @@ export class HLSService {
   private loadGeneration = 0
   /** The playlist's own length, once a level has loaded (`playlistDurationS`). */
   private playlistTotalS: number | null = null
+  /**
+   * Settles when hls.js has downloaded the first fragment the viewer
+   * will see. Never settles on the native and progressive paths, where
+   * the browser does the fetching and says nothing this precise. It
+   * separates a slow download from a player that has its data and shows
+   * nothing (`waitForDecodableFrame`).
+   */
+  readonly mediaArrived: Promise<void>
+  private markMediaArrived: () => void = () => {}
+  /** hls.js's latest error by its `details`, fatal or not. */
+  private lastStreamError: string | null = null
+  /** What is playing the latest load (`getPlayerPath`). */
+  private playerPath: PlayerPath | null = null
   /** Where a fatal error is reported as telemetry. */
   private readonly reportTelemetry: (err: Error) => void
 
@@ -251,6 +271,7 @@ export class HLSService {
    */
   constructor(opts: { reportError?: (err: Error) => void } = {}) {
     this.reportTelemetry = opts.reportError ?? reportToAnalytics
+    this.mediaArrived = new Promise(resolve => { this.markMediaArrived = resolve })
   }
 
   /**
@@ -345,6 +366,8 @@ export class HLSService {
   loadStream(hlsUrl: string, video: HTMLVideoElement, mobile = false, maxWidth?: number): Promise<void> {
     this.sourceUrl = hlsUrl
     this.playlistTotalS = null
+    this.lastStreamError = null
+    this.playerPath = null
     const generation = ++this.loadGeneration
     return new Promise((resolve, reject) => {
       // This promise settles on `MANIFEST_PARSED`, so anything that
@@ -385,6 +408,7 @@ export class HLSService {
       }
 
       if (Hls.isSupported()) {
+        this.playerPath = 'mse'
         // Mobile browsers have strict MSE memory quotas. Buffering 600 s of
         // HD video overflows them, causing fatal MEDIA_ERRORs on most phones.
         // 30 s is enough for smooth looped playback on mobile.
@@ -496,6 +520,10 @@ export class HLSService {
         // -1 until the handler below holds a rung.
         let heldLevel = -1
         this.hls.on(Hls.Events.FRAG_LOADED, (_event, data) => {
+          // First, for every asset: the returns below are the rendition
+          // hold's. The probe does not count, since hls.js never gives
+          // it to the browser.
+          if (generation === this.loadGeneration && !data.frag.bitrateTest) this.markMediaArrived()
           if (renditionSettled || !this.hls) return
           const frag = data.frag
           // Long assets have the fragments ABR needs; leave them to it.
@@ -544,6 +572,7 @@ export class HLSService {
         const MAX_RECOVERIES = MAX_ERROR_RETRIES
 
         this.hls.on(Hls.Events.ERROR, (_event, data) => {
+          this.lastStreamError = data.details
           if (data.fatal) {
             logger.warn('[HLS] Fatal error:', data.type, data.details)
             this.reportTelemetry(new Error(`${data.type}: ${data.details}`))
@@ -600,6 +629,7 @@ export class HLSService {
         })
       } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
         // Safari native HLS support
+        this.playerPath = 'native'
         video.src = hlsUrl
         video.addEventListener('loadedmetadata', () => succeed(), { once: true })
         // Deliberately not `once`: on this path the same listener is the
@@ -629,6 +659,8 @@ export class HLSService {
   loadDirect(mp4Url: string, video: HTMLVideoElement): Promise<void> {
     this.sourceUrl = mp4Url
     this.playlistTotalS = null
+    this.lastStreamError = null
+    this.playerPath = 'file'
     const generation = ++this.loadGeneration
     return new Promise((resolve, reject) => {
       // Tear down any hls.js instance before taking this element over.
@@ -696,6 +728,21 @@ export class HLSService {
    */
   getSourceUrl(): string | null {
     return this.sourceUrl
+  }
+
+  /** What is playing the latest load, or null before one. */
+  getPlayerPath(): PlayerPath | null {
+    return this.playerPath
+  }
+
+  /**
+   * hls.js's latest error by its `details` (e.g. `bufferAppendError`), or
+   * null. Non-fatal ones count: hls.js retries those without telling
+   * anyone, so on a load that never showed a frame this is often the only
+   * trace of why.
+   */
+  getLastStreamError(): string | null {
+    return this.lastStreamError
   }
 
   /** Video duration in seconds. */

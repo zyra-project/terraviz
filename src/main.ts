@@ -156,6 +156,7 @@ import { resolveFrameQuery } from './utils/frames'
 import { initTourAuthoring } from './ui/tourAuthoring'
 import { bootstrapI18n } from './i18n/bootstrap'
 import { t } from './i18n'
+import { VideoWaitError } from './utils/mediaReadiness'
 import { formatProbeReading } from './services/datasetProbe'
 import { initUiScale } from './services/uiScaleService'
 import { initShaderSettings } from './services/shaderSettingsService'
@@ -1681,6 +1682,9 @@ class InteractiveSphere {
     this.appState.isPlaying = false
     resetPlaybackState(this.playback)
 
+    // A new load answers whatever the last one failed with.
+    this.clearError()
+
     // Emit layer_unloaded for whatever was in the primary panel before
     // the new dataset supersedes it. "replaced" covers both user-driven
     // browses and orbit-driven loads; `goHome` has its own reason.
@@ -1721,7 +1725,12 @@ class InteractiveSphere {
       logger.debug('[App] loadDataset failed:', datasetId, error)
       // Clean up any partially-created resources from the failed load
       this.cleanupVideo()
-      this.setError(error instanceof Error ? error.message : 'Failed to load dataset')
+      this.setError(
+        error instanceof VideoWaitError
+          ? t(error.kind === 'stuck' ? 'error.video.stuck' : 'error.video.slow')
+          : error instanceof Error ? error.message : 'Failed to load dataset',
+        () => { void this.retryDataset(datasetId, trigger) },
+      )
     }
   }
 
@@ -1840,7 +1849,8 @@ class InteractiveSphere {
         let result: Awaited<ReturnType<typeof loadVideoDataset>>
         try {
           result = await loadVideoDataset(
-            dataset, targetRenderer, this.appState, this.isMobile, this.playback, loaderCallbacks
+            dataset, targetRenderer, this.appState, this.isMobile, this.playback, loaderCallbacks,
+            { isWanted: () => gen === this.loadGeneration },
           )
         } finally {
           this.videoLoadEnded(targetSlot)
@@ -2076,7 +2086,7 @@ class InteractiveSphere {
       try {
         result = await loadVideoDataset(
           dataset, targetRenderer, this.appState, this.isMobile, this.playback, tourLoaderCallbacks,
-          { isPrimary: isPrimarySlot },
+          { isPrimary: isPrimarySlot, isWanted: () => this.panelStates[targetSlot]?.dataset === dataset },
         )
       } finally {
         this.videoLoadEnded(targetSlot)
@@ -3108,23 +3118,43 @@ class InteractiveSphere {
     }
   }
 
-  /** Display an error message in the error banner and log it. */
-  private setError(error: string): void {
+  /** Display an error message in the error banner and log it. `retry`,
+   *  when given, is offered beside the dismiss button as "Try again". */
+  private setError(error: string, retry?: () => void): void {
     this.appState.error = error
     const errorEl = document.getElementById('error-message')
     if (errorEl) {
       const textEl = document.getElementById('error-text')
       if (textEl) textEl.textContent = error
+      const retryBtn = document.getElementById('error-retry')
+      if (retryBtn) {
+        retryBtn.classList.toggle('hidden', !retry)
+        retryBtn.onclick = retry ?? null
+      }
       errorEl.classList.toggle('hidden', !error)
       const dismissBtn = document.getElementById('error-dismiss')
-      if (dismissBtn) {
-        dismissBtn.onclick = () => {
-          errorEl.classList.add('hidden')
-          this.appState.error = null
-        }
-      }
+      if (dismissBtn) dismissBtn.onclick = () => this.clearError()
     }
     logger.error('[App] Error:', error)
+  }
+
+  /** Take the error banner down. */
+  private clearError(): void {
+    this.appState.error = null
+    document.getElementById('error-message')?.classList.add('hidden')
+  }
+
+  /** The error banner's "Try again": the same load, as a new one. */
+  private async retryDataset(datasetId: string, trigger: import('./types').LoadTrigger): Promise<void> {
+    const gen = ++this.loadGeneration
+    const title = dataService.getDatasetById(datasetId)?.title
+    this.announce(title ? t('viewport.panel.loadingDataset', { title }) : t('viewport.panel.loading'))
+    // The button is about to go, and focus with it: to the globe while
+    // the dataset loads, then to its controls.
+    if (this.renderer instanceof MapRenderer) this.renderer.getMap()?.getCanvas().focus({ preventScroll: true })
+    await this.loadDataset(datasetId, trigger)
+    if (gen !== this.loadGeneration || this.appState.error) return
+    this.focusLoadedDataset()
   }
 
   /** Say something through the page's live region, by the shared
@@ -3240,14 +3270,15 @@ class InteractiveSphere {
     reason: import('./types').UnloadReason,
   ): void {
     const panel = this.panelStates[slot]
-    if (!panel || !panel.dataset) return
-    const loadedAt = panel.loadedAt ?? Date.now()
+    // A panel holds its dataset from the start of a load, so one whose
+    // load failed has nothing to unload.
+    if (!panel?.dataset || panel.loadedAt === null) return
     emit({
       event_type: 'layer_unloaded',
       layer_id: panel.dataset.id,
       slot_index: String(slot),
       reason,
-      dwell_ms: Math.max(0, Date.now() - loadedAt),
+      dwell_ms: Math.max(0, Date.now() - panel.loadedAt),
     })
     panel.loadedAt = null
   }
@@ -5094,6 +5125,12 @@ class InteractiveSphere {
       notifyDatasetChanged(dataset)
       setHelpActiveDataset(dataset.id)
     }
+    this.focusLoadedDataset()
+  }
+
+  /** Move focus to a dataset that has just loaded: its transport, or its
+   *  info panel when it has none. */
+  private focusLoadedDataset(): void {
     const playBtn = document.getElementById('play-btn')
     const infoHeader = document.getElementById('info-header')
     if (playBtn && !playBtn.closest('.hidden')) {
@@ -5148,6 +5185,7 @@ class InteractiveSphere {
   /** Navigate back to the default Earth view: tear down every panel's dataset, reload Earth materials, and re-show the browse panel. */
   private async goHome(): Promise<void> {
     this.stopTour()
+    this.clearError()
     // Emit layer_unloaded for every panel that currently has a
     // dataset so dwell_ms can be accounted for. Runs before
     // unloadAllPanels() so panelStates[*].dataset is still populated.

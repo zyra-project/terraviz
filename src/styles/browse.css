@@ -15,14 +15,25 @@
     padding: calc(2rem * var(--ui-scale));
     border-radius: calc(8px * var(--ui-scale));
     text-align: center;
-    max-width: calc(400px * var(--ui-scale));
+    /* Its own width, not what fits beside `left: 50%`: on a phone that
+       is half the screen, and the message wrapped every two words. */
+    width: max-content;
+    max-width: min(calc(400px * var(--ui-scale)), calc(100vw - 2rem));
+    box-sizing: border-box;
     z-index: 9000;
     pointer-events: auto;
 }
 
+.error-actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: calc(0.75rem * var(--ui-scale));
+    margin-block-start: calc(1rem * var(--ui-scale));
+}
+
+#error-retry,
 #error-dismiss {
-    display: block;
-    margin: calc(1rem * var(--ui-scale)) auto 0;
     background: var(--white-o15);
     border: 1px solid var(--white-o30);
     color: var(--color-text);
@@ -34,6 +45,7 @@
     min-width: max(44px, calc(44px * var(--ui-scale)));
 }
 
+#error-retry:hover,
 #error-dismiss:hover {
     background: rgba(255, 255, 255, 0.25);
 }

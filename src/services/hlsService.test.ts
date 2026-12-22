@@ -1065,6 +1065,63 @@ describe('HLSService rendition hold', () => {
 })
 
 // ---------------------------------------------------------------------------
+// What tells a slow download from a stuck player
+// ---------------------------------------------------------------------------
+describe('HLSService.mediaArrived and getLastStreamError', () => {
+  beforeEach(() => hlsMock.reset())
+
+  const frag = (extra: object = {}) => ({
+    frag: { level: 0, stats: { loaded: 1000, loading: { start: 0, first: 1, end: 2 } }, ...extra },
+  })
+
+  async function arrived(svc: HLSService): Promise<boolean> {
+    let yes = false
+    void svc.mediaArrived.then(() => { yes = true })
+    await Promise.resolve()
+    await Promise.resolve()
+    return yes
+  }
+
+  it('settles on the first fragment the viewer will see, not on the probe', async () => {
+    const svc = new HLSService()
+    void svc.loadStream('https://example.com/s.m3u8', document.createElement('video'))
+    hlsMock.fire('hlsFragLoaded', frag({ bitrateTest: true }))
+    expect(await arrived(svc)).toBe(false)
+    hlsMock.fire('hlsFragLoaded', frag())
+    expect(await arrived(svc)).toBe(true)
+  })
+
+  it('ignores a fragment of a stream since replaced', async () => {
+    const svc = new HLSService()
+    void svc.loadStream('https://example.com/s.m3u8', document.createElement('video'))
+    svc.destroy()
+    hlsMock.fire('hlsFragLoaded', frag())
+    expect(await arrived(svc)).toBe(false)
+  })
+
+  it('keeps the latest error, one hls.js retries in silence included', () => {
+    const svc = new HLSService()
+    expect(svc.getLastStreamError()).toBeNull()
+    void svc.loadStream('https://example.com/s.m3u8', document.createElement('video'))
+    hlsMock.fire('hlsError', { fatal: false, type: 'mediaError', details: 'bufferAppendError' })
+    expect(svc.getLastStreamError()).toBe('bufferAppendError')
+  })
+
+  it('names what is playing, and forgets the last stream\'s error with it', () => {
+    const svc = new HLSService()
+    expect(svc.getPlayerPath()).toBeNull()
+    const video = document.createElement('video')
+    void svc.loadStream('https://example.com/s.m3u8', video)
+    expect(svc.getPlayerPath()).toBe('mse')
+    hlsMock.fire('hlsError', { fatal: false, type: 'mediaError', details: 'bufferAppendError' })
+    void svc.loadDirect('https://example.com/v.mp4', video)
+    expect(svc.getPlayerPath()).toBe('file')
+    expect(svc.getLastStreamError()).toBeNull()
+  })
+})
+
+
+// ---------------------------------------------------------------------------
 // The fallback takes the element over cleanly
 //
 // `attachMedia` runs before the manifest is parsed and `loadStream` only

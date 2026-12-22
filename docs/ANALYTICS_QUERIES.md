@@ -210,6 +210,9 @@ the four server-stamped blobs. Order is alphabetical by field name
 | `double1` | `client_offset_ms` |
 | `double2` | `dwell_ms` |
 
+Only for a layer that loaded. Before late December 2026, leaving a
+dataset whose load had failed sent one too, with a `dwell_ms` of 0.
+
 ### `camera_settled` (Tier A)
 
 | Position | Field |
@@ -579,6 +582,29 @@ with nothing sent after about 66 s. Their errors carry no stack, so no `error_de
 Desktop output windows never emit an
 `error`: a stream that dies there arrives as `output_failure` with
 `kind = 'hls-stalled'`, below.
+
+`code = 'no_frame'`, under `category = 'hls'`, is the app's own and new
+in December 2026: a video that never showed a frame, one row per try.
+Its `message_class` is words in a fixed order, `stuck mse try1 ready1
+buf0 hidden bufferAppendError NotAllowedError`:
+
+- `stuck` (the data arrived) or `slow` (none did);
+- what was playing it: `mse` (hls.js), `native` (the browser's own HLS)
+  or `file`;
+- the try, the element's `readyState`, and whether it had anything
+  buffered;
+- then, where there is one, `hidden` if the page was out of sight during
+  the wait, hls.js's latest error, and the name `play()` was refused
+  with.
+
+Only a `stuck mse` first try is tried again, so a rescue is a `stuck mse
+try1` row with a `layer_loaded` in the same session and no `try2` row
+between them. That is approximate, because the row has no dataset id.
+A rescued load's `load_ms` includes the first wait, so it is over 8000.
+A load the visitor had already left is not reported. The operating
+system is only on `session_start`, which a deep-linked load holds back
+until it ends, so a visitor who leaves during the wait can send these
+rows without one. In Research an `error_detail` follows.
 
 ### `output_added` / `output_removed` / `output_failure` (Tier A)
 

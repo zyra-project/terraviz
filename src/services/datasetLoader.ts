@@ -15,13 +15,13 @@ import type { Dataset, AppState, GlobeRenderer, VideoTextureHandle } from '../ty
 import { overlayOptionsFromDataset } from './datasetOverlayOptions'
 import { formatDate, isSubDailyPeriod, inferDisplayInterval } from '../utils/time'
 import { logger } from '../utils/logger'
-import { waitForDecodableFrame, playableStart } from '../utils/mediaReadiness'
+import { waitForDecodableFrame, playableStart, VideoWaitError, VIDEO_STUCK_AFTER_MS } from '../utils/mediaReadiness'
 import { escapeHtml, escapeAttr, httpUrlOrNull } from '../ui/domUtils'
 import { buildDatasetPath, type DatasetUrlRef } from '../utils/datasetUrl'
 import { closeChat } from '../ui/chatUI'
 import type { PlaybackState } from '../ui/playbackController'
 import { updatePlayButton, loadCaptions } from '../ui/playbackController'
-import { startDwell, type DwellHandle } from '../analytics'
+import { startDwell, reportError, type DwellHandle } from '../analytics'
 import { addViewSeconds } from './visitMemory'
 import { recommendRelated, normalizeTitle as normalizeRelatedTitle } from './relatedDatasets'
 import { fetchSemanticRelatedIds, RELATED_DEFAULT_LIMIT } from './relatedDatasetsService'
@@ -107,6 +107,13 @@ export interface DatasetLoaderOptions {
    * `dataLink` is the manifest endpoint.
    */
   directImageUrl?: boolean
+  /**
+   * Whether anyone still wants this load. Asked when a video shows no
+   * frame, so a load the user has moved on from neither opens a second
+   * stream beside the one that replaced it nor counts as a failure
+   * nobody saw. Default: yes.
+   */
+  isWanted?: () => boolean
 }
 
 // --- Image loading ---
@@ -255,6 +262,129 @@ export function pickDirectFile(files: VideoProxyFile[]): VideoProxyFile | undefi
     ?? files.find(f => f.link)
 }
 
+/** Where a video dataset's media is: one file, or an HLS stream with the
+ *  manifest's files to fall back on. */
+type VideoSource =
+  | { kind: 'file'; url: string }
+  | { kind: 'hls'; url: string; files: VideoProxyFile[] }
+
+/** Find a video dataset's media: the offline copy when there is one, or
+ *  what its manifest names. */
+async function resolveVideoSource(dataset: Dataset, hlsService: HLSService): Promise<VideoSource> {
+  // Check for offline-cached version first
+  const dl = await getDownload(dataset.id)
+  const localVideoPath = dl ? await getDownloadPath(dataset.id, dl.primary_file) : null
+
+  if (localVideoPath) {
+    logger.info(`[App] Loading video from offline cache: ${localVideoPath}`)
+    return { kind: 'file', url: await localFileUrl(localVideoPath) }
+  }
+
+  let manifest: VideoProxyResponse
+  if (isManifestUrl(dataset.dataLink)) {
+    // Node-mode: fetch the manifest envelope directly. The backend
+    // (`functions/api/v1/datasets/[id]/manifest.ts`) returns a
+    // shape that's structurally identical to `VideoProxyResponse`
+    // for the fields the HLS path actually consumes (`hls`,
+    // `files[]`, `duration`, `title`, `id`) MINUS `dash` and
+    // PLUS a `kind: 'video' | 'image'` discriminator. Validate
+    // `kind` first so an image dataset routed to the video loader
+    // fails fast with a clear error rather than throwing at
+    // `manifest.files.find(...)` later.
+    const res = await apiFetch(dataset.dataLink, { headers: { Accept: 'application/json' } })
+    if (!res.ok) throw new Error(`Manifest fetch failed: ${res.status} ${res.statusText}`)
+    const envelope = (await res.json()) as Omit<VideoProxyResponse, 'dash'> & {
+      kind: 'video' | 'image'
+    }
+    if (envelope.kind !== 'video') {
+      throw new Error(`Expected a video manifest; got kind=${envelope.kind}.`)
+    }
+    // Backfill `dash` so the type matches downstream consumers
+    // that only read it via index-access; HLS.js never looks at
+    // it, the desktop offline path doesn't either.
+    manifest = { ...envelope, dash: '' }
+  } else {
+    const vimeoId = dataService.extractVimeoId(dataset.dataLink)
+    if (!vimeoId) throw new Error(`Could not extract Vimeo ID from: ${dataset.dataLink}`)
+    manifest = await hlsService.fetchManifest(vimeoId)
+  }
+  logger.info('[App] Video manifest received:', { duration: manifest.duration, qualities: manifest.files.length })
+
+  // An empty `hls` is a *choice*, not a failure. The manifest route
+  // emits one for a single-file MP4 reference — `url:<href>` and a
+  // non-`.m3u8` `r2:<key>` both land in `externalVideoManifest` — and
+  // its comment says the frontend "picks up `files[0].link`" instead.
+  // That contract was never honoured here: progressive was reachable
+  // only by throwing through the HLS path, which cost three separate
+  // things. hls.js treats an empty source as a fatal network error and
+  // the handler below *retries* it before rejecting, so a designed
+  // path burned retries and called `reportError('hls', …)` on every
+  // load. Worse, Safari answers `canPlayType('…mpegurl')` truthy, so
+  // an empty URL took the native branch as `video.src = ''`, which is
+  // not guaranteed to fire `error` — a load that may never settle
+  // either way, on the platform that most needs this path.
+  if (manifest.hls) return { kind: 'hls', url: manifest.hls, files: manifest.files }
+  const direct = pickDirectFile(manifest.files)
+  if (!direct) throw new Error('Manifest declared no HLS stream and no playable file')
+  logger.info('[App] Manifest is single-file; loading progressive MP4 directly')
+  return { kind: 'file', url: direct.link }
+}
+
+/** Point the element at its media, falling back to the manifest's MP4
+ *  when the stream will not load. */
+async function openVideoSource(
+  source: VideoSource,
+  hlsService: HLSService,
+  video: HTMLVideoElement,
+  isMobile: boolean,
+): Promise<void> {
+  if (source.kind === 'file') {
+    await hlsService.loadDirect(source.url, video)
+    return
+  }
+  try {
+    await hlsService.loadStream(source.url, video, isMobile)
+  } catch (hlsError) {
+    logger.warn('[App] HLS failed, falling back to direct MP4:', hlsError)
+    const mp4File = pickDirectFile(source.files)
+    if (!mp4File) throw new Error('No playable video source found')
+    await hlsService.loadDirect(mp4File.link, video)
+  }
+}
+
+/**
+ * Report a video that never showed a frame, as a Tier A `error` row.
+ *
+ * Nothing else does. hls.js reports only what it calls fatal, and the
+ * case that matters is the silent one: an iPhone that loaded the app in
+ * a second and then sat out the whole wait, twice, with no error of any
+ * kind on record (2026-12-22). The message is built from fixed words and
+ * the browser's own error names, never from the dataset or its address:
+ * `stuck mse try1 ready1 buf0 hidden bufferAppendError NotAllowedError`.
+ * The error names come last because the sanitizer cuts at 80 characters.
+ */
+function reportNoFrame(
+  err: VideoWaitError,
+  attempt: number,
+  hlsService: HLSService,
+  video: HTMLVideoElement,
+): void {
+  const words = [
+    err.kind,
+    hlsService.getPlayerPath(),
+    `try${attempt}`,
+    `ready${video.readyState}`,
+    `buf${video.buffered.length > 0 ? 1 : 0}`,
+    err.wasHidden ? 'hidden' : null,
+    hlsService.getLastStreamError(),
+    err.playRefusal,
+  ]
+  const report = new Error(words.filter(Boolean).join(' ')) as Error & { code: string }
+  report.code = 'no_frame'
+  logger.info('[App] No video frame:', report.message)
+  reportError('hls', report)
+}
+
 /** Load a video dataset via HLS streaming, set up the video texture, and configure playback controls. */
 export async function loadVideoDataset(
   dataset: Dataset,
@@ -266,8 +396,9 @@ export async function loadVideoDataset(
   options: DatasetLoaderOptions = {},
 ): Promise<{ hlsService: HLSService; videoTexture: VideoTextureHandle }> {
   const isPrimary = options.isPrimary ?? true
-  const hlsService = new HLSService()
-  const video = hlsService.createVideo()
+  const isWanted = options.isWanted ?? (() => true)
+  let hlsService = new HLSService()
+  let video = hlsService.createVideo()
 
   // Everything below is inside a `try` because `hlsService` reaches
   // the caller only on success — so every throw between here and the
@@ -278,75 +409,37 @@ export async function loadVideoDataset(
   // decoder slot and a network fetch for the life of the window,
   // after the operator has been told the load failed.
   try {
-    // Check for offline-cached version first
-    const dl = await getDownload(dataset.id)
-    const localVideoPath = dl ? await getDownloadPath(dataset.id, dl.primary_file) : null
-
-    if (localVideoPath) {
-      logger.info(`[App] Loading video from offline cache: ${localVideoPath}`)
-      await hlsService.loadDirect(await localFileUrl(localVideoPath), video)
-    } else {
-      let manifest: VideoProxyResponse
-      if (isManifestUrl(dataset.dataLink)) {
-        // Node-mode: fetch the manifest envelope directly. The backend
-        // (`functions/api/v1/datasets/[id]/manifest.ts`) returns a
-        // shape that's structurally identical to `VideoProxyResponse`
-        // for the fields the HLS path actually consumes (`hls`,
-        // `files[]`, `duration`, `title`, `id`) MINUS `dash` and
-        // PLUS a `kind: 'video' | 'image'` discriminator. Validate
-        // `kind` first so an image dataset routed to the video loader
-        // fails fast with a clear error rather than throwing at
-        // `manifest.files.find(...)` later.
-        const res = await apiFetch(dataset.dataLink, { headers: { Accept: 'application/json' } })
-        if (!res.ok) throw new Error(`Manifest fetch failed: ${res.status} ${res.statusText}`)
-        const envelope = (await res.json()) as Omit<VideoProxyResponse, 'dash'> & {
-          kind: 'video' | 'image'
-        }
-        if (envelope.kind !== 'video') {
-          throw new Error(`Expected a video manifest; got kind=${envelope.kind}.`)
-        }
-        // Backfill `dash` so the type matches downstream consumers
-        // that only read it via index-access; HLS.js never looks at
-        // it, the desktop offline path doesn't either.
-        manifest = { ...envelope, dash: '' }
-      } else {
-        const vimeoId = dataService.extractVimeoId(dataset.dataLink)
-        if (!vimeoId) throw new Error(`Could not extract Vimeo ID from: ${dataset.dataLink}`)
-        manifest = await hlsService.fetchManifest(vimeoId)
-      }
-      logger.info('[App] Video manifest received:', { duration: manifest.duration, qualities: manifest.files.length })
-
-      // An empty `hls` is a *choice*, not a failure. The manifest route
-      // emits one for a single-file MP4 reference — `url:<href>` and a
-      // non-`.m3u8` `r2:<key>` both land in `externalVideoManifest` — and
-      // its comment says the frontend "picks up `files[0].link`" instead.
-      // That contract was never honoured here: progressive was reachable
-      // only by throwing through the HLS path, which cost three separate
-      // things. hls.js treats an empty source as a fatal network error and
-      // the handler below *retries* it before rejecting, so a designed
-      // path burned retries and called `reportError('hls', …)` on every
-      // load. Worse, Safari answers `canPlayType('…mpegurl')` truthy, so
-      // an empty URL took the native branch as `video.src = ''`, which is
-      // not guaranteed to fire `error` — a load that may never settle
-      // either way, on the platform that most needs this path.
-      if (!manifest.hls) {
-        const direct = pickDirectFile(manifest.files)
-        if (!direct) throw new Error('Manifest declared no HLS stream and no playable file')
-        logger.info('[App] Manifest is single-file; loading progressive MP4 directly')
-        await hlsService.loadDirect(direct.link, video)
-      } else {
-        try {
-          await hlsService.loadStream(manifest.hls, video, isMobile)
-        } catch (hlsError) {
-          logger.warn('[App] HLS failed, falling back to direct MP4:', hlsError)
-          const mp4File = pickDirectFile(manifest.files)
-          if (!mp4File) throw new Error('No playable video source found')
-          await hlsService.loadDirect(mp4File.link, video)
-        }
+    const source = await resolveVideoSource(dataset, hlsService)
+    await openVideoSource(source, hlsService, video, isMobile)
+    try {
+      await waitForDecodableFrame(video, {
+        mediaArrived: hlsService.mediaArrived,
+        stuckAfterMs: VIDEO_STUCK_AFTER_MS,
+        onlyWhileVisible: true,
+      })
+    } catch (err) {
+      if (!(err instanceof VideoWaitError) || !isWanted()) throw err
+      reportNoFrame(err, 1, hlsService, video)
+      // Only a stuck player is tried again, and only hls.js's, whose wait
+      // ended early for it. A slow download would start over from
+      // nothing, with hls.js already retrying it.
+      if (err.kind !== 'stuck' || hlsService.getPlayerPath() !== 'mse') throw err
+      // A fresh element and a fresh MediaSource, since the fault may be
+      // in either: WebKit 305712 fails the first ManagedMediaSource after
+      // Safari starts and not the second. The first is destroyed before
+      // the second exists, because a phone may not hold two.
+      hlsService.destroy()
+      hlsService = new HLSService()
+      video = hlsService.createVideo()
+      await openVideoSource(source, hlsService, video, isMobile)
+      try {
+        // The whole wait this time, for a device that was only slow.
+        await waitForDecodableFrame(video, { mediaArrived: hlsService.mediaArrived, onlyWhileVisible: true })
+      } catch (again) {
+        if (again instanceof VideoWaitError && isWanted()) reportNoFrame(again, 2, hlsService, video)
+        throw again
       }
     }
-
-    await waitForDecodableFrame(video)
 
     // Infer display interval from time range + video duration.
     // Only the primary panel's load drives the shared playback state.
