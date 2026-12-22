@@ -1007,7 +1007,10 @@ describe('loadVideoDataset — a video that never shows a frame', () => {
     outcomes: Outcome[],
     options: { isWanted?: () => boolean } = {},
     player: 'mse' | 'native' = 'mse',
+    /** Runs as each attempt's wait begins. */
+    onWait: (attempt: number) => void = () => {},
   ) {
+    let painted = 0
     const log: string[] = []
     const reports: Array<{ category: string; message: string; code: unknown }> = []
     const waits: Array<Record<string, unknown>> = []
@@ -1016,6 +1019,7 @@ describe('loadVideoDataset — a video that never shows a frame', () => {
     vi.doMock('./hlsService', () => ({
       HLSService: class {
         hasAudio = false
+        mediaOpened = Promise.resolve()
         mediaArrived = Promise.resolve()
         id = ++made
         constructor() { log.push(`new ${this.id}`) }
@@ -1028,6 +1032,7 @@ describe('loadVideoDataset — a video that never shows a frame', () => {
         loadStream(url: string) { log.push(`load ${this.id} ${url}`); return Promise.resolve() }
         getLastStreamError() { return 'bufferAppendError' }
         getPlayerPath() { return player }
+        getStreamStage() { return player === 'mse' ? 'arrived' : null }
         destroy() { log.push(`destroy ${this.id}`) }
       },
     }))
@@ -1055,6 +1060,7 @@ describe('loadVideoDataset — a video that never shows a frame', () => {
         ...real,
         waitForDecodableFrame: (_v: unknown, o: Record<string, unknown>) => {
           waits.push(o)
+          onWait(waits.length)
           const outcome = outcomes[waits.length - 1]
           return outcome === 'frame'
             ? Promise.resolve()
@@ -1065,7 +1071,7 @@ describe('loadVideoDataset — a video that never shows a frame', () => {
     const { loadVideoDataset } = await import('./datasetLoader')
     const result = await loadVideoDataset(
       makeDataset(),
-      { setVideoTexture: () => ({ needsUpdate: false }) } as never,
+      { setVideoTexture: () => { painted++; return { needsUpdate: false } } } as never,
       {} as never,
       false,
       {} as never,
@@ -1073,7 +1079,7 @@ describe('loadVideoDataset — a video that never shows a frame', () => {
       { isPrimary: false, ...options },
     ).then(r => ({ ok: true as const, service: r.hlsService as unknown as { id: number } }),
       (error: unknown) => ({ ok: false as const, error }))
-    return { log, reports, waits, result }
+    return { log, reports, waits, painted, result }
   }
 
   it('tries a stuck video once more, with a fresh player, and shows it', async () => {
@@ -1083,19 +1089,17 @@ describe('loadVideoDataset — a video that never shows a frame', () => {
     expect(result).toMatchObject({ ok: true, service: { id: 2 } })
     expect(reports).toEqual([{
       category: 'hls',
-      message: 'stuck mse try1 ready0 buf0 hidden bufferAppendError NotAllowedError',
+      message: 'stuck mse arrived try1 ready0 buf0 hidden bufferAppendError NotAllowedError',
       code: 'no_frame',
     }])
-    // The first wait gives up early; the second is given the whole time.
-    expect(waits[0].stuckAfterMs).toBeGreaterThan(0)
-    expect(waits[1].stuckAfterMs).toBeUndefined()
-    expect(waits.every(w => w.onlyWhileVisible === true && w.mediaArrived instanceof Promise)).toBe(true)
+    // The second player is given longer, for a device that is only slow.
+    expect(waits[1].stuckAfterMs).toBeGreaterThan(waits[0].stuckAfterMs as number)
   })
 
   it('gives up after the second try, reports both, and leaves no player', async () => {
     const { log, reports, result } = await load(['stuck', 'stuck'])
     expect(result).toMatchObject({ ok: false, error: { name: 'VideoWaitError', kind: 'stuck' } })
-    expect(reports.map(r => r.message.split(' ').slice(0, 3).join(' '))).toEqual(['stuck mse try1', 'stuck mse try2'])
+    expect(reports.map(r => r.message.match(/^\w+|try\d/g)?.join(' '))).toEqual(['stuck try1', 'stuck try2'])
     expect(log.filter(l => l.startsWith('destroy'))).toEqual(['destroy 1', 'destroy 2'])
   })
 
@@ -1115,20 +1119,31 @@ describe('loadVideoDataset — a video that never shows a frame', () => {
 
   it('neither tries again nor reports a load nobody wants any more', async () => {
     const { log, reports, result } = await load(['stuck'], { isWanted: () => false })
-    expect(result.ok).toBe(false)
+    expect(result).toMatchObject({ ok: false, error: { name: 'LoadSupersededError' } })
     expect(log).toEqual(['new 1', 'manifest', 'load 1 m.m3u8', 'destroy 1'])
     expect(reports).toEqual([])
   })
 
   it('does not report a second try that was left during its wait', async () => {
-    let asked = 0
-    const { reports } = await load(['stuck', 'stuck'], { isWanted: () => ++asked === 1 })
-    expect(reports).toHaveLength(1)
+    let wanted = true
+    const { reports } = await load(['stuck', 'stuck'], { isWanted: () => wanted }, 'mse', attempt => {
+      if (attempt === 2) wanted = false
+    })
+    expect(reports.map(r => r.message.match(/try\d/)?.[0])).toEqual(['try1'])
+  })
+
+  // The visitor picked another dataset, and this one's video came late.
+  it('does not cover the globe with a video nobody wants any more', async () => {
+    let wanted = true
+    const { log, painted, result } = await load(['frame'], { isWanted: () => wanted }, 'mse', () => { wanted = false })
+    expect(result).toMatchObject({ ok: false, error: { name: 'LoadSupersededError' } })
+    expect(painted).toBe(0)
+    expect(log.at(-1)).toBe('destroy 1')
   })
 
   it('fits the real sanitizer with hls.js\'s long error names', async () => {
     const { sanitizeMessage } = await import('../analytics/errorCapture')
-    const message = 'stuck mse try1 ready0 buf0 hidden bufferAppendError NotAllowedError'
+    const message = 'stuck mse arrived try1 ready0 buf0 hidden bufferAppendError NotAllowedError'
     expect(sanitizeMessage(message)).toBe(message)
     // The longest name a stream without DRM can give: the words that say
     // what happened survive the cut.

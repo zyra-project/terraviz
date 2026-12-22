@@ -2,7 +2,7 @@
 // Copyright 2026 The Zyra Project
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { playableStart, waitForDecodableFrame, VideoWaitError, type WaitForFrameOptions } from './mediaReadiness'
+import { playableStart, openInTime, waitForDecodableFrame, VideoWaitError, type WaitForFrameOptions } from './mediaReadiness'
 
 // ---------------------------------------------------------------------------
 // waitForDecodableFrame
@@ -214,6 +214,76 @@ describe('waitForDecodableFrame: slow or stuck', () => {
     expect(vi.getTimerCount()).toBe(0)
   })
 
+  // The last second of the download's time is not the player's.
+  it('gives data that arrives late the same time to show as data that arrives early', async () => {
+    let arrive = (): void => {}
+    const run = wait({ timeoutMs: 20000, stuckAfterMs: 8000, mediaArrived: new Promise(r => { arrive = r }) })
+    await vi.advanceTimersByTimeAsync(19000)
+    arrive()
+    await vi.advanceTimersByTimeAsync(7999)
+    expect(run.error).toBeNull()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(run.error?.kind).toBe('stuck')
+  })
+
+  // Nothing has been asked of the network until the player opens, so it
+  // is not the connection that is slow.
+  it('calls a player that never opens stuck, without waiting out the download', async () => {
+    const run = wait({
+      timeoutMs: 20000, stuckAfterMs: 8000,
+      mediaOpened: new Promise(() => {}), mediaArrived: new Promise(() => {}),
+    })
+    await vi.advanceTimersByTimeAsync(8000)
+    expect(run.error?.kind).toBe('stuck')
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('stops that clock when the player opens', async () => {
+    const run = wait({
+      timeoutMs: 20000, stuckAfterMs: 8000,
+      mediaOpened: Promise.resolve(), mediaArrived: new Promise(() => {}),
+    })
+    await vi.advanceTimersByTimeAsync(19999)
+    expect(run.error).toBeNull()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(run.error?.kind).toBe('slow')
+  })
+
+  describe('openInTime', () => {
+    function open(opening: Promise<void>, onlyWhileVisible = false) {
+      const run = { error: null as unknown, resolved: false }
+      openInTime(opening, { timeoutMs: 20000, onlyWhileVisible })
+        .then(() => { run.resolved = true }, e => { run.error = e })
+      return run
+    }
+
+    it('gives up on a source that never answers', async () => {
+      const run = open(new Promise(() => {}))
+      await vi.advanceTimersByTimeAsync(20000)
+      expect(run.error).toMatchObject({ name: 'VideoWaitError', kind: 'slow' })
+      expect(vi.getTimerCount()).toBe(0)
+    })
+
+    it('passes a source on as it settles, and leaves no timer', async () => {
+      const opened = open(Promise.resolve())
+      const failed = open(Promise.reject(new Error('404')))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(opened.resolved).toBe(true)
+      expect(failed.error).toMatchObject({ message: '404' })
+      expect(vi.getTimerCount()).toBe(0)
+    })
+
+    it('holds its clock while the page is out of sight', async () => {
+      visibility = 'hidden'
+      const run = open(new Promise(() => {}), true)
+      await vi.advanceTimersByTimeAsync(600_000)
+      expect(run.error).toBeNull()
+      show('visible')
+      await vi.advanceTimersByTimeAsync(20000)
+      expect(run.error).toMatchObject({ kind: 'slow', wasHidden: true })
+    })
+  })
+
   it('waits the whole time without stuckAfterMs, and still says stuck', async () => {
     const run = wait({ timeoutMs: 20000, mediaArrived: Promise.resolve() })
     await vi.advanceTimersByTimeAsync(19999)
@@ -286,8 +356,8 @@ describe('waitForDecodableFrame: slow or stuck', () => {
   it('stops listening for visibility on either outcome', async () => {
     const added = vi.spyOn(document, 'addEventListener')
     const removed = vi.spyOn(document, 'removeEventListener')
-    const count = (spy: typeof added | typeof removed): number =>
-      spy.mock.calls.filter(([type]) => type === 'visibilitychange').length
+    const handlers = (spy: typeof added | typeof removed): Set<unknown> =>
+      new Set(spy.mock.calls.filter(([type]) => type === 'visibilitychange').map(([, handler]) => handler))
     const opts = { timeoutMs: 1000, stuckAfterMs: 500, mediaArrived: Promise.resolve(), onlyWhileVisible: true }
     const failed = wait(opts)
     await vi.advanceTimersByTimeAsync(1000)
@@ -297,8 +367,8 @@ describe('waitForDecodableFrame: slow or stuck', () => {
     shown.video.fire('canplay')
     await vi.advanceTimersByTimeAsync(0)
     expect(shown.resolved).toBe(true)
-    expect(count(added)).toBeGreaterThan(0)
-    expect(count(removed)).toBe(count(added))
+    expect(handlers(added).size).toBeGreaterThan(0)
+    expect(handlers(removed)).toEqual(handlers(added))
   })
 })
 

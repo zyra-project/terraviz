@@ -30,6 +30,14 @@ function reportToAnalytics(err: Error): void {
  */
 export type PlayerPath = 'mse' | 'native' | 'file'
 
+/**
+ * How far an hls.js load has got: its MediaSource `closed` or `open`,
+ * the first of the video `asked` for, or `arrived`. Whose turn it is
+ * follows: `closed` and `arrived` wait on the browser's player, `open`
+ * on hls.js or a playlist, `asked` on the network.
+ */
+export type StreamStage = 'closed' | 'open' | 'asked' | 'arrived'
+
 export interface VideoProxyFile {
   quality: string
   width?: number
@@ -246,14 +254,23 @@ export class HLSService {
   /** The playlist's own length, once a level has loaded (`playlistDurationS`). */
   private playlistTotalS: number | null = null
   /**
-   * Settles when hls.js has downloaded the first fragment the viewer
-   * will see. Never settles on the native and progressive paths, where
-   * the browser does the fetching and says nothing this precise. It
-   * separates a slow download from a player that has its data and shows
-   * nothing (`waitForDecodableFrame`).
+   * Settles when the browser has opened the MediaSource, which hls.js
+   * needs before it asks for any video, and at once on the native and
+   * progressive paths, which have none.
+   */
+  readonly mediaOpened: Promise<void>
+  private markMediaOpened: () => void = () => {}
+  /**
+   * Settles when hls.js has downloaded and unpacked the first fragment
+   * the viewer will see. Never settles on the native and progressive
+   * paths, where the browser does the fetching and says nothing this
+   * precise. It separates a slow download from a player that has its
+   * data and shows nothing (`waitForDecodableFrame`).
    */
   readonly mediaArrived: Promise<void>
   private markMediaArrived: () => void = () => {}
+  /** How far the latest hls.js load has got (`getStreamStage`). */
+  private streamStage: StreamStage | null = null
   /** hls.js's latest error by its `details`, fatal or not. */
   private lastStreamError: string | null = null
   /** What is playing the latest load (`getPlayerPath`). */
@@ -271,6 +288,7 @@ export class HLSService {
    */
   constructor(opts: { reportError?: (err: Error) => void } = {}) {
     this.reportTelemetry = opts.reportError ?? reportToAnalytics
+    this.mediaOpened = new Promise(resolve => { this.markMediaOpened = resolve })
     this.mediaArrived = new Promise(resolve => { this.markMediaArrived = resolve })
   }
 
@@ -368,6 +386,7 @@ export class HLSService {
     this.playlistTotalS = null
     this.lastStreamError = null
     this.playerPath = null
+    this.streamStage = null
     const generation = ++this.loadGeneration
     return new Promise((resolve, reject) => {
       // This promise settles on `MANIFEST_PARSED`, so anything that
@@ -409,6 +428,7 @@ export class HLSService {
 
       if (Hls.isSupported()) {
         this.playerPath = 'mse'
+        this.streamStage = 'closed'
         // Mobile browsers have strict MSE memory quotas. Buffering 600 s of
         // HD video overflows them, causing fatal MEDIA_ERRORs on most phones.
         // 30 s is enough for smooth looped playback on mobile.
@@ -520,10 +540,6 @@ export class HLSService {
         // -1 until the handler below holds a rung.
         let heldLevel = -1
         this.hls.on(Hls.Events.FRAG_LOADED, (_event, data) => {
-          // First, for every asset: the returns below are the rendition
-          // hold's. The probe does not count, since hls.js never gives
-          // it to the browser.
-          if (generation === this.loadGeneration && !data.frag.bitrateTest) this.markMediaArrived()
           if (renditionSettled || !this.hls) return
           const frag = data.frag
           // Long assets have the fragments ABR needs; leave them to it.
@@ -567,6 +583,27 @@ export class HLSService {
           }
         })
 
+        // How far the load has got, for a wait that has to tell a slow
+        // download from a stuck player. `main` is the video; a separate
+        // audio track fires the same events. Arrival is FRAG_PARSED, not
+        // FRAG_LOADED: hls.js throws its bandwidth probe away, so the
+        // probe is loaded and never parsed, and by the time FRAG_LOADED
+        // reaches this service nothing on the fragment says which it was.
+        // Forward only: a recovery attaches again, and later fragments
+        // are asked for long after the first has arrived.
+        this.hls.on(Hls.Events.MEDIA_ATTACHED, () => {
+          if (this.streamStage === 'closed') this.streamStage = 'open'
+          this.markMediaOpened()
+        })
+        this.hls.on(Hls.Events.FRAG_LOADING, (_event, data) => {
+          if (data.frag.type === 'main' && this.streamStage !== 'arrived') this.streamStage = 'asked'
+        })
+        this.hls.on(Hls.Events.FRAG_PARSED, (_event, data) => {
+          if (data.frag.type !== 'main') return
+          this.streamStage = 'arrived'
+          this.markMediaArrived()
+        })
+
         let networkRecoveries = 0
         let mediaRecoveries = 0
         const MAX_RECOVERIES = MAX_ERROR_RETRIES
@@ -579,7 +616,11 @@ export class HLSService {
             if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
               if (networkRecoveries < MAX_RECOVERIES) {
                 networkRecoveries++
-                this.hls?.startLoad()
+                // `startLoad` resumes playlists and fragments, never the
+                // manifest. Before that has parsed, hls.js would sit idle
+                // after it, and this promise would never settle.
+                if (settled) this.hls?.startLoad()
+                else this.hls?.loadSource(hlsUrl)
               } else {
                 fail(data.type, data.details,
                   new Error(`HLS network error after ${MAX_RECOVERIES} retries: ${data.details}`))
@@ -630,6 +671,7 @@ export class HLSService {
       } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
         // Safari native HLS support
         this.playerPath = 'native'
+        this.markMediaOpened()
         video.src = hlsUrl
         video.addEventListener('loadedmetadata', () => succeed(), { once: true })
         // Deliberately not `once`: on this path the same listener is the
@@ -661,6 +703,8 @@ export class HLSService {
     this.playlistTotalS = null
     this.lastStreamError = null
     this.playerPath = 'file'
+    this.streamStage = null
+    this.markMediaOpened()
     const generation = ++this.loadGeneration
     return new Promise((resolve, reject) => {
       // Tear down any hls.js instance before taking this element over.
@@ -733,6 +777,11 @@ export class HLSService {
   /** What is playing the latest load, or null before one. */
   getPlayerPath(): PlayerPath | null {
     return this.playerPath
+  }
+
+  /** How far the latest hls.js load has got; null on the other paths. */
+  getStreamStage(): StreamStage | null {
+    return this.streamStage
   }
 
   /**

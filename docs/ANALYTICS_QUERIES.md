@@ -210,8 +210,10 @@ the four server-stamped blobs. Order is alphabetical by field name
 | `double1` | `client_offset_ms` |
 | `double2` | `dwell_ms` |
 
-Only for a layer that loaded. Before late December 2026, leaving a
-dataset whose load had failed sent one too, with a `dwell_ms` of 0.
+Only for a layer that loaded. Two things were wrong before late December
+2026: leaving a dataset whose load had failed sent one too, with a
+`dwell_ms` of 0, and a `tour` row carried the `layer_id` of the dataset
+that came next, with the dwell of the one that left.
 
 ### `camera_settled` (Tier A)
 
@@ -585,17 +587,22 @@ Desktop output windows never emit an
 
 `code = 'no_frame'`, under `category = 'hls'`, is the app's own and new
 in December 2026: a video that never showed a frame, one row per try.
-Its `message_class` is words in a fixed order, `stuck mse try1 ready1
-buf0 hidden bufferAppendError NotAllowedError`:
+Its `message_class` is words in a fixed order, `stuck mse arrived try1
+ready1 buf0 hidden bufferAppendError NotAllowedError`:
 
-- `stuck` (the data arrived) or `slow` (none did);
+- `stuck` (the browser's player had its turn and did nothing) or `slow`
+  (no video data arrived in time);
 - what was playing it: `mse` (hls.js), `native` (the browser's own HLS)
   or `file`;
+- for `mse`, how far it got: `closed` (the browser never opened the
+  player, so no video was asked for), `open` (no video asked for yet:
+  the manifest or a playlist was still owed), `asked` or `arrived`;
 - the try, the element's `readyState`, and whether it had anything
   buffered;
 - then, where there is one, `hidden` if the page was out of sight during
   the wait, hls.js's latest error, and the name `play()` was refused
-  with.
+  with (`AbortError` is an interruption, such as hls.js reattaching the
+  element, not a refusal).
 
 Only a `stuck mse` first try is tried again, so a rescue is a `stuck mse
 try1` row with a `layer_loaded` in the same session and no `try2` row

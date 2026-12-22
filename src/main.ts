@@ -91,7 +91,7 @@ import {
   type PlaybackState,
 } from './ui/playbackController'
 import {
-  loadImageDataset, loadVideoDataset, displayDatasetInfo, openLegendModal,
+  loadImageDataset, loadVideoDataset, LoadSupersededError, displayDatasetInfo, openLegendModal,
   type EventNavResult,
 } from './services/datasetLoader'
 import { resolveRegion } from './data/regions'
@@ -1676,6 +1676,10 @@ class InteractiveSphere {
     trigger: import('./types').LoadTrigger = 'default',
   ): Promise<void> {
     const gen = this.loadGeneration
+    // Pinned, as `displayDataset` pins its own: another globe can be made
+    // the active one while this load runs, and a failure here must not
+    // clean up that globe, or be tried again on it.
+    const slot = this.viewports.getPrimaryIndex()
     const loadStartWall = Date.now()
     logger.debug('[App] loadDataset start:', datasetId)
     stopPlaybackLoop(this.playback)
@@ -1688,7 +1692,7 @@ class InteractiveSphere {
     // Emit layer_unloaded for whatever was in the primary panel before
     // the new dataset supersedes it. "replaced" covers both user-driven
     // browses and orbit-driven loads; `goHome` has its own reason.
-    this.emitLayerUnloadedForSlot(this.viewports.getPrimaryIndex(), 'replaced')
+    this.emitLayerUnloadedForSlot(slot, 'replaced')
 
     // Stop any active tour (but don't trigger full goHome — let the new load proceed)
     this.stopTour()
@@ -1705,9 +1709,11 @@ class InteractiveSphere {
 
     try {
       await this.displayDataset(datasetId, gen, trigger, loadStartWall)
+      // Nothing to clean up in either superseded case: a load that is not
+      // wanted ends its own player, and whatever the panel holds now
+      // belongs to the load that replaced this one.
       if (gen !== this.loadGeneration) {
         logger.debug('[App] loadDataset superseded:', datasetId)
-        this.cleanupVideo()
         return
       }
       this.showHomeButton()
@@ -1717,19 +1723,18 @@ class InteractiveSphere {
       // try/finally scoped to the slot it pinned at entry, so we
       // don't need to touch it here — doing so risks clearing the
       // wrong panel if the user promoted a different slot mid-load.
-      if (gen !== this.loadGeneration) {
+      if (gen !== this.loadGeneration || error instanceof LoadSupersededError) {
         logger.debug('[App] loadDataset superseded (error ignored):', datasetId)
-        this.cleanupVideo()
         return
       }
       logger.debug('[App] loadDataset failed:', datasetId, error)
       // Clean up any partially-created resources from the failed load
-      this.cleanupVideo()
+      this.cleanupPanelVideo(slot)
       this.setError(
         error instanceof VideoWaitError
           ? t(error.kind === 'stuck' ? 'error.video.stuck' : 'error.video.slow')
           : error instanceof Error ? error.message : 'Failed to load dataset',
-        () => { void this.retryDataset(datasetId, trigger) },
+        () => { void this.retryDataset(datasetId, slot, trigger) },
       )
     }
   }
@@ -1850,7 +1855,7 @@ class InteractiveSphere {
         try {
           result = await loadVideoDataset(
             dataset, targetRenderer, this.appState, this.isMobile, this.playback, loaderCallbacks,
-            { isWanted: () => gen === this.loadGeneration },
+            { isWanted: () => gen === this.loadGeneration && this.panelStates[targetSlot]?.dataset === dataset },
           )
         } finally {
           this.videoLoadEnded(targetSlot)
@@ -2019,6 +2024,11 @@ class InteractiveSphere {
       resetPlaybackState(this.playback)
     }
 
+    // The previous dataset in this slot (if any) is about to be
+    // superseded by the tour's next step: emit its unload while the panel
+    // still holds it.
+    this.emitLayerUnloadedForSlot(targetSlot, 'tour')
+
     // Tear down the previous video/HLS on THIS slot
     this.cleanupPanelVideo(targetSlot)
 
@@ -2061,10 +2071,6 @@ class InteractiveSphere {
     // target globe instead of a confusing Blue Marble intermediate.
     this.viewports.setPanelLoading(targetSlot, true, dataset.title)
 
-    // The previous dataset in this slot (if any) is about to be
-    // superseded by the tour's next step — emit its unload first.
-    this.emitLayerUnloadedForSlot(targetSlot, 'tour')
-
     if (dataService.isImageDataset(dataset)) {
       const img = await loadImageDataset(
         dataset, targetRenderer, this.appState, this.isMobile, tourLoaderCallbacks,
@@ -2082,12 +2088,18 @@ class InteractiveSphere {
       // should be released so its backing bytes can be GC'd.
       if (this.panelStates[targetSlot]) this.panelStates[targetSlot].image = null
       this.makeRoomForVideo(targetSlot)
+      const isWanted = (): boolean => this.panelStates[targetSlot]?.dataset === dataset
       let result: Awaited<ReturnType<typeof loadVideoDataset>>
       try {
         result = await loadVideoDataset(
           dataset, targetRenderer, this.appState, this.isMobile, this.playback, tourLoaderCallbacks,
-          { isPrimary: isPrimarySlot, isWanted: () => this.panelStates[targetSlot]?.dataset === dataset },
+          { isPrimary: isPrimarySlot, isWanted },
         )
+      } catch (err) {
+        if (err instanceof LoadSupersededError) return
+        // The tour goes on without it, so the overlay must not stay.
+        if (isWanted()) this.viewports.setPanelLoading(targetSlot, false)
+        throw err
       } finally {
         this.videoLoadEnded(targetSlot)
       }
@@ -2172,6 +2184,9 @@ class InteractiveSphere {
     anchorSlot: number | null = null,
     meta?: TourTelemetryMeta,
   ): void {
+    // Playback answers whatever the last load failed with, as a new load
+    // does, and an old "Try again" would end the tour.
+    this.clearError()
     this.tourEngine = new TourEngine(tourFile, {
       loadDataset: async (id, opts) => {
         await this.loadDatasetForTour(id, opts?.slot)
@@ -3133,7 +3148,12 @@ class InteractiveSphere {
       }
       errorEl.classList.toggle('hidden', !error)
       const dismissBtn = document.getElementById('error-dismiss')
-      if (dismissBtn) dismissBtn.onclick = () => this.clearError()
+      if (dismissBtn) {
+        dismissBtn.onclick = () => {
+          this.clearError()
+          this.focusGlobe()
+        }
+      }
     }
     logger.error('[App] Error:', error)
   }
@@ -3144,17 +3164,37 @@ class InteractiveSphere {
     document.getElementById('error-message')?.classList.add('hidden')
   }
 
-  /** The error banner's "Try again": the same load, as a new one. */
-  private async retryDataset(datasetId: string, trigger: import('./types').LoadTrigger): Promise<void> {
+  /** Move focus to the active globe, for a control that is about to be
+   *  hidden while it holds focus. */
+  private focusGlobe(): void {
+    if (this.renderer instanceof MapRenderer) this.renderer.getMap()?.getCanvas().focus({ preventScroll: true })
+  }
+
+  /** The error banner's "Try again": the same load, as a new one, on the
+   *  globe it failed on. */
+  private async retryDataset(datasetId: string, slot: number, trigger: import('./types').LoadTrigger): Promise<void> {
+    this.viewports.promoteToPrimary(slot)
+    if (this.viewports.getPrimaryIndex() !== slot) {
+      // A smaller layout has taken that globe away.
+      this.clearError()
+      return
+    }
     const gen = ++this.loadGeneration
     const title = dataService.getDatasetById(datasetId)?.title
     this.announce(title ? t('viewport.panel.loadingDataset', { title }) : t('viewport.panel.loading'))
     // The button is about to go, and focus with it: to the globe while
-    // the dataset loads, then to its controls.
-    if (this.renderer instanceof MapRenderer) this.renderer.getMap()?.getCanvas().focus({ preventScroll: true })
+    // the dataset loads, then to its controls, or back to the button.
+    this.focusGlobe()
     await this.loadDataset(datasetId, trigger)
-    if (gen !== this.loadGeneration || this.appState.error) return
-    this.focusLoadedDataset()
+    if (gen !== this.loadGeneration) return
+    const failed = this.appState.error !== null
+    if (!failed && title) this.announce(t('viewport.panel.loadedDataset', { title }))
+    // Only for someone who stayed: a load can take half a minute, and by
+    // then they may be typing to Orbit.
+    const focused = document.activeElement
+    if (focused && focused !== document.body && !focused.classList.contains('maplibregl-canvas')) return
+    if (failed) document.getElementById('error-retry')?.focus()
+    else this.focusLoadedDataset()
   }
 
   /** Say something through the page's live region, by the shared
@@ -3852,6 +3892,7 @@ class InteractiveSphere {
     //      logic — image datasets explicitly hide them, and frame
     //      loads are image datasets. Phase 3pg-review/D — Copilot
     //      discussion_r3277695282.
+    this.clearError()
     stopPlaybackLoop(this.playback)
     this.appState.isPlaying = false
     resetPlaybackState(this.playback)
@@ -3908,7 +3949,8 @@ class InteractiveSphere {
     showChatTrigger()
     const dataset = this.appState.currentDataset
     if (dataset) {
-      this.announce(`Loaded dataset: ${dataset.title}`)
+      // The error banner has already said that a failed load failed.
+      if (!this.appState.error) this.announce(t('viewport.panel.loadedDataset', { title: dataset.title }))
       notifyDatasetChanged(dataset)
       setHelpActiveDataset(dataset.id)
       // Flush deferred globe-control actions (fly-to, set-time) now that the dataset is loaded
@@ -4910,15 +4952,6 @@ class InteractiveSphere {
   }
 
   /**
-   * Legacy alias for `cleanupPanelVideo(primarySlot)`. Kept so
-   * existing call sites that mean "clean up the video that's
-   * currently playing" stay readable.
-   */
-  private cleanupVideo(): void {
-    this.cleanupPanelVideo()
-  }
-
-  /**
    * Tear down datasets in every panel — used by goHome and unloadForTour.
    * Clears dataset + hls + video texture per slot and resets shared
    * Delegates to the per-panel unload path so every slot gets the
@@ -4962,6 +4995,10 @@ class InteractiveSphere {
     panel.dataset = null
     panel.image = null
     panel.mediaDatasetId = null
+    panel.loadedAt = null
+    // A load still running here now has nowhere to land, and it leaves
+    // the overlay to whoever took the panel from it.
+    this.viewports.setPanelLoading(slot, false)
     // After the clear, not before: `emitLayerUnloadedForSlot` runs while
     // the panel still holds the outgoing row (it reports on it), so
     // publishing there would restate the dataset being removed.
@@ -5120,12 +5157,15 @@ class InteractiveSphere {
     this.setLoading(false)
     showChatTrigger()
     const dataset = this.appState.currentDataset
+    // The error banner has already said that a failed load failed, and
+    // moving focus would cut it short.
+    const failed = this.appState.error !== null
     if (dataset) {
-      this.announce(`Loaded dataset: ${dataset.title}`)
+      if (!failed) this.announce(t('viewport.panel.loadedDataset', { title: dataset.title }))
       notifyDatasetChanged(dataset)
       setHelpActiveDataset(dataset.id)
     }
-    this.focusLoadedDataset()
+    if (!failed) this.focusLoadedDataset()
   }
 
   /** Move focus to a dataset that has just loaded: its transport, or its
@@ -5184,8 +5224,13 @@ class InteractiveSphere {
 
   /** Navigate back to the default Earth view: tear down every panel's dataset, reload Earth materials, and re-show the browse panel. */
   private async goHome(): Promise<void> {
-    this.stopTour()
+    // A load still running must not land on the Earth this puts back, or
+    // put its error over it. Whoever started it returns early now, so a
+    // loading screen it had up is taken down here.
+    ++this.loadGeneration
+    if (document.getElementById('loading-screen')?.style.display !== 'none') this.setLoading(false)
     this.clearError()
+    this.stopTour()
     // Emit layer_unloaded for every panel that currently has a
     // dataset so dwell_ms can be accounted for. Runs before
     // unloadAllPanels() so panelStates[*].dataset is still populated.

@@ -886,9 +886,15 @@ const checks: Check[] = [
       const box = await banner.boundingBox()
       assert(box !== null && box.x >= 0 && box.x + box.width <= 390, `the banner should fit the screen: ${JSON.stringify(box)}`)
 
-      failing = false
       const retry = page.getByRole('button', { name: 'Try again' })
       await retry.focus()
+      await page.keyboard.press('Enter')
+      await banner.waitFor({ state: 'detached' })
+      // It fails again: the banner is back, with focus on the button for
+      // another go rather than left on the globe behind it.
+      await page.waitForFunction(() => document.activeElement?.id === 'error-retry')
+
+      failing = false
       await page.keyboard.press('Enter')
       await banner.waitFor({ state: 'detached' })
       // Focus lands on the dataset once it has loaded, so this is the

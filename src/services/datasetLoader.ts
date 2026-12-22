@@ -15,7 +15,10 @@ import type { Dataset, AppState, GlobeRenderer, VideoTextureHandle } from '../ty
 import { overlayOptionsFromDataset } from './datasetOverlayOptions'
 import { formatDate, isSubDailyPeriod, inferDisplayInterval } from '../utils/time'
 import { logger } from '../utils/logger'
-import { waitForDecodableFrame, playableStart, VideoWaitError, VIDEO_STUCK_AFTER_MS } from '../utils/mediaReadiness'
+import {
+  openInTime, playableStart, waitForDecodableFrame,
+  VideoWaitError, VIDEO_LOAD_TIMEOUT_MS, VIDEO_STUCK_AFTER_MS,
+} from '../utils/mediaReadiness'
 import { escapeHtml, escapeAttr, httpUrlOrNull } from '../ui/domUtils'
 import { buildDatasetPath, type DatasetUrlRef } from '../utils/datasetUrl'
 import { closeChat } from '../ui/chatUI'
@@ -109,11 +112,21 @@ export interface DatasetLoaderOptions {
   directImageUrl?: boolean
   /**
    * Whether anyone still wants this load. Asked when a video shows no
-   * frame, so a load the user has moved on from neither opens a second
-   * stream beside the one that replaced it nor counts as a failure
-   * nobody saw. Default: yes.
+   * frame and again before one is put on the globe, so a load the user
+   * has moved on from neither opens a second stream, nor counts as a
+   * failure nobody saw, nor covers what replaced it. It ends with a
+   * `LoadSupersededError` instead. Default: yes.
    */
   isWanted?: () => boolean
+}
+
+/** A load that ended because nobody wants it any more (`isWanted`). Not
+ *  a failure: there is nothing to tell anyone. */
+export class LoadSupersededError extends Error {
+  constructor() {
+    super('Load superseded')
+    this.name = 'LoadSupersededError'
+  }
 }
 
 // --- Image loading ---
@@ -352,6 +365,24 @@ async function openVideoSource(
   }
 }
 
+/** Open a video and wait for its first frame, giving a player that owes
+ *  the next step `stuckAfterMs` to take it. */
+async function showFirstFrame(
+  source: VideoSource,
+  hlsService: HLSService,
+  video: HTMLVideoElement,
+  isMobile: boolean,
+  stuckAfterMs: number,
+): Promise<void> {
+  await openInTime(openVideoSource(source, hlsService, video, isMobile), { onlyWhileVisible: true })
+  await waitForDecodableFrame(video, {
+    mediaOpened: hlsService.mediaOpened,
+    mediaArrived: hlsService.mediaArrived,
+    stuckAfterMs,
+    onlyWhileVisible: true,
+  })
+}
+
 /**
  * Report a video that never showed a frame, as a Tier A `error` row.
  *
@@ -360,7 +391,7 @@ async function openVideoSource(
  * a second and then sat out the whole wait, twice, with no error of any
  * kind on record (2026-12-22). The message is built from fixed words and
  * the browser's own error names, never from the dataset or its address:
- * `stuck mse try1 ready1 buf0 hidden bufferAppendError NotAllowedError`.
+ * `stuck mse arrived try1 ready1 buf0 hidden bufferAppendError AbortError`.
  * The error names come last because the sanitizer cuts at 80 characters.
  */
 function reportNoFrame(
@@ -372,6 +403,7 @@ function reportNoFrame(
   const words = [
     err.kind,
     hlsService.getPlayerPath(),
+    hlsService.getStreamStage(),
     `try${attempt}`,
     `ready${video.readyState}`,
     `buf${video.buffered.length > 0 ? 1 : 0}`,
@@ -410,36 +442,32 @@ export async function loadVideoDataset(
   // after the operator has been told the load failed.
   try {
     const source = await resolveVideoSource(dataset, hlsService)
-    await openVideoSource(source, hlsService, video, isMobile)
     try {
-      await waitForDecodableFrame(video, {
-        mediaArrived: hlsService.mediaArrived,
-        stuckAfterMs: VIDEO_STUCK_AFTER_MS,
-        onlyWhileVisible: true,
-      })
+      await showFirstFrame(source, hlsService, video, isMobile, VIDEO_STUCK_AFTER_MS)
     } catch (err) {
-      if (!(err instanceof VideoWaitError) || !isWanted()) throw err
+      if (!isWanted()) throw new LoadSupersededError()
+      if (!(err instanceof VideoWaitError)) throw err
       reportNoFrame(err, 1, hlsService, video)
       // Only a stuck player is tried again, and only hls.js's, whose wait
       // ended early for it. A slow download would start over from
       // nothing, with hls.js already retrying it.
       if (err.kind !== 'stuck' || hlsService.getPlayerPath() !== 'mse') throw err
-      // A fresh element and a fresh MediaSource, since the fault may be
-      // in either: WebKit 305712 fails the first ManagedMediaSource after
-      // Safari starts and not the second. The first is destroyed before
-      // the second exists, because a phone may not hold two.
+      // A fresh element and a fresh MediaSource, since nothing says which
+      // of them is stuck. The first is destroyed before the second
+      // exists, because a phone may not hold two.
       hlsService.destroy()
       hlsService = new HLSService()
       video = hlsService.createVideo()
-      await openVideoSource(source, hlsService, video, isMobile)
       try {
         // The whole wait this time, for a device that was only slow.
-        await waitForDecodableFrame(video, { mediaArrived: hlsService.mediaArrived, onlyWhileVisible: true })
+        await showFirstFrame(source, hlsService, video, isMobile, VIDEO_LOAD_TIMEOUT_MS)
       } catch (again) {
-        if (again instanceof VideoWaitError && isWanted()) reportNoFrame(again, 2, hlsService, video)
+        if (!isWanted()) throw new LoadSupersededError()
+        if (again instanceof VideoWaitError) reportNoFrame(again, 2, hlsService, video)
         throw again
       }
     }
+    if (!isWanted()) throw new LoadSupersededError()
 
     // Infer display interval from time range + video duration.
     // Only the primary panel's load drives the shared playback state.
@@ -475,6 +503,10 @@ export async function loadVideoDataset(
     } catch {
       // Autoplay blocked — texture will update when user presses play
     }
+
+    // Asked again after that frame's wait, right before the globe and the
+    // shared transport are touched.
+    if (!isWanted()) throw new LoadSupersededError()
 
     // Show mute button only when the stream has audio. Only the primary
     // drives the singular mute button visibility — non-primary videos
