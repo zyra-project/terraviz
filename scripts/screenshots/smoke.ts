@@ -52,6 +52,15 @@ const VIEWPORT = { width: 1440, height: 900 }
 const FAILING_IMAGE_ID = 'INTERNAL_OCEAN_SST'
 const FAILING_IMAGE_URL = '/assets/smoke-missing.png'
 
+/** `base` with that dataset's picture pointed at the failing address. */
+function withFailingImage(base: FixtureRule[]): FixtureRule[] {
+  return base.map(rule => {
+    if (rule.url !== '/api/v1/catalog') return rule
+    const { datasets } = rule.json as { datasets: { id: string }[] }
+    return { ...rule, json: { datasets: datasets.map(d => (d.id === FAILING_IMAGE_ID ? { ...d, dataLink: FAILING_IMAGE_URL } : d)) } }
+  })
+}
+
 /** Thrown by `assert` so a failed check is distinguishable from a crash. */
 export class AssertionError extends Error {
   constructor(message: string) {
@@ -828,11 +837,7 @@ const checks: Check[] = [
     // replaces it takes the notice away. Unit tests cover
     // `noticesOnScreen`; this covers `main.ts` handing it the picture.
     name: 'a data notice stays while its picture does, through a failed load',
-    fixtures: dataNoticeFixtures(catalogFixtures()).map(rule => {
-      if (rule.url !== '/api/v1/catalog') return rule
-      const { datasets } = rule.json as { datasets: { id: string }[] }
-      return { ...rule, json: { datasets: datasets.map(d => (d.id === FAILING_IMAGE_ID ? { ...d, dataLink: FAILING_IMAGE_URL } : d)) } }
-    }),
+    fixtures: withFailingImage(dataNoticeFixtures(catalogFixtures())),
     async run(page) {
       await page.route(`**${FAILING_IMAGE_URL}*`, route => route.fulfill({ status: 404, body: '' }))
       await gotoApp(page, `/dataset/${NOTICE_DATASET_ID}`)
@@ -863,6 +868,39 @@ const checks: Check[] = [
       await page.locator('#info-title', { hasText: 'Ocean Surface Currents' }).waitFor()
       await page.waitForFunction(() => !document.querySelector('.panel-loading:not(.hidden)'))
       assert(await strip.isHidden(), 'the notice should go once a picture without one replaces it')
+    },
+  },
+  {
+    // The banner is up on a narrow phone: its text once wrapped every
+    // two words there, and its buttons have to be reachable by thumb.
+    name: 'a failed load offers Try again, which loads the dataset',
+    fixtures: withFailingImage(catalogFixtures()),
+    async run(page) {
+      let failing = true
+      await page.route(`**${FAILING_IMAGE_URL}*`, route =>
+        failing ? route.fulfill({ status: 404, body: '' }) : route.fulfill({ path: 'public/assets/equirect-sample.png' }))
+      await page.setViewportSize({ width: 390, height: 844 })
+      await gotoApp(page, `/dataset/${FAILING_IMAGE_ID}`)
+      const banner = page.locator('#error-message:not(.hidden)')
+      await banner.waitFor({ state: 'visible' })
+      const box = await banner.boundingBox()
+      assert(box !== null && box.x >= 0 && box.x + box.width <= 390, `the banner should fit the screen: ${JSON.stringify(box)}`)
+
+      const retry = page.getByRole('button', { name: 'Try again' })
+      await retry.focus()
+      await page.keyboard.press('Enter')
+      await banner.waitFor({ state: 'detached' })
+      // It fails again: the banner is back, with focus on the button for
+      // another go rather than left on the globe behind it.
+      await page.waitForFunction(() => document.activeElement?.id === 'error-retry')
+
+      failing = false
+      await page.keyboard.press('Enter')
+      await banner.waitFor({ state: 'detached' })
+      // Focus lands on the dataset once it has loaded, so this is the
+      // load finishing as well as focus not being dropped.
+      await page.waitForFunction(() => ['play-btn', 'info-header'].includes(document.activeElement?.id ?? ''))
+      assert(await page.locator('#error-message').isHidden(), 'the banner should stay down once the load succeeds')
     },
   },
   {

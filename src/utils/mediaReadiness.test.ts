@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Zyra Project
 
-import { describe, it, expect, vi } from 'vitest'
-import { playableStart, waitForDecodableFrame } from './mediaReadiness'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { playableStart, openInTime, waitForDecodableFrame, VideoWaitError, type WaitForFrameOptions } from './mediaReadiness'
 
 // ---------------------------------------------------------------------------
 // waitForDecodableFrame
@@ -21,6 +21,7 @@ function fakeVideo(kind: 'prerolling' | 'passive' | 'dead', readyState = 0) {
     playCalls: 0,
     pauseCalls: 0,
     muted: false,
+    buffered: { length: 0 },
     pause() {
       video.pauseCalls++
     },
@@ -150,6 +151,288 @@ describe('waitForDecodableFrame', () => {
     }
   })
 })
+
+// ---------------------------------------------------------------------------
+// waitForDecodableFrame — which failure, and when
+// ---------------------------------------------------------------------------
+
+describe('waitForDecodableFrame: slow or stuck', () => {
+  let visibility: DocumentVisibilityState
+
+  function show(state: DocumentVisibilityState): void {
+    visibility = state
+    document.dispatchEvent(new Event('visibilitychange'))
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+    visibility = 'visible'
+    vi.spyOn(document, 'visibilityState', 'get').mockImplementation(() => visibility)
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+  })
+
+  /** Start a wait that never gets a frame, and record how it ends. */
+  function wait(options: WaitForFrameOptions, video = fakeVideo('dead')) {
+    const run = { video, error: null as VideoWaitError | null, resolved: false }
+    waitForDecodableFrame(video as unknown as HTMLVideoElement, options).then(
+      () => { run.resolved = true },
+      (e: VideoWaitError) => { run.error = e },
+    )
+    return run
+  }
+
+  it('calls a wait slow when no video data arrived', async () => {
+    const run = wait({ timeoutMs: 20000, stuckAfterMs: 8000, mediaArrived: new Promise(() => {}) })
+    await vi.advanceTimersByTimeAsync(19999)
+    expect(run.error).toBeNull()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(run.error).toBeInstanceOf(VideoWaitError)
+    expect(run.error?.kind).toBe('slow')
+  })
+
+  // The browser's own HLS and a single file never say when data came.
+  it('calls it stuck when the element has data and nothing said it arrived', async () => {
+    const video = fakeVideo('dead')
+    video.buffered = { length: 1 }
+    const run = wait({ timeoutMs: 20000 }, video)
+    await vi.advanceTimersByTimeAsync(20000)
+    expect(run.error?.kind).toBe('stuck')
+  })
+
+  it('calls it stuck, counting from the download rather than the start', async () => {
+    let arrive = (): void => {}
+    const run = wait({ timeoutMs: 20000, stuckAfterMs: 8000, mediaArrived: new Promise(r => { arrive = r }) })
+    await vi.advanceTimersByTimeAsync(5000)
+    arrive()
+    await vi.advanceTimersByTimeAsync(7999)
+    expect(run.error).toBeNull()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(run.error?.kind).toBe('stuck')
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  // The last second of the download's time is not the player's.
+  it('gives data that arrives late the same time to show as data that arrives early', async () => {
+    let arrive = (): void => {}
+    const run = wait({ timeoutMs: 20000, stuckAfterMs: 8000, mediaArrived: new Promise(r => { arrive = r }) })
+    await vi.advanceTimersByTimeAsync(19000)
+    arrive()
+    await vi.advanceTimersByTimeAsync(7999)
+    expect(run.error).toBeNull()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(run.error?.kind).toBe('stuck')
+  })
+
+  // Nothing has been asked of the network until the player opens, so it
+  // is not the connection that is slow.
+  it('calls a player that never opens stuck, without waiting out the download', async () => {
+    const run = wait({
+      timeoutMs: 20000, stuckAfterMs: 8000,
+      mediaOpened: new Promise(() => {}), mediaArrived: new Promise(() => {}),
+    })
+    await vi.advanceTimersByTimeAsync(8000)
+    expect(run.error?.kind).toBe('stuck')
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  // Nothing can download before the player opens, so the time it took to
+  // open is not the connection's to answer for.
+  it('gives the download its whole time from when the player opened', async () => {
+    let open = (): void => {}
+    let arrive = (): void => {}
+    const run = wait({
+      timeoutMs: 20000, stuckAfterMs: 8000,
+      mediaOpened: new Promise(r => { open = r }), mediaArrived: new Promise(r => { arrive = r }),
+    })
+    await vi.advanceTimersByTimeAsync(7000)
+    open()
+    await vi.advanceTimersByTimeAsync(19000)
+    expect(run.error).toBeNull()
+    arrive()
+    await vi.advanceTimersByTimeAsync(7999)
+    expect(run.error).toBeNull()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(run.error?.kind).toBe('stuck')
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('calls that download slow when its whole time has gone', async () => {
+    let open = (): void => {}
+    const run = wait({
+      timeoutMs: 20000, stuckAfterMs: 8000,
+      mediaOpened: new Promise(r => { open = r }), mediaArrived: new Promise(() => {}),
+    })
+    await vi.advanceTimersByTimeAsync(7000)
+    open()
+    await vi.advanceTimersByTimeAsync(19999)
+    expect(run.error).toBeNull()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(run.error?.kind).toBe('slow')
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('stops that clock when the player opens', async () => {
+    const run = wait({
+      timeoutMs: 20000, stuckAfterMs: 8000,
+      mediaOpened: Promise.resolve(), mediaArrived: new Promise(() => {}),
+    })
+    await vi.advanceTimersByTimeAsync(19999)
+    expect(run.error).toBeNull()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(run.error?.kind).toBe('slow')
+  })
+
+  it('calls it stuck when the browser has told the player not to download', async () => {
+    const run = wait({
+      timeoutMs: 20000, stuckAfterMs: 8000,
+      mediaOpened: Promise.resolve(), mediaArrived: new Promise(() => {}), downloadHeld: () => true,
+    })
+    await vi.advanceTimersByTimeAsync(20000)
+    expect(run.error?.kind).toBe('stuck')
+  })
+
+  describe('openInTime', () => {
+    function open(opening: Promise<void>, onlyWhileVisible = false, video = document.createElement('video')) {
+      const run = { error: null as unknown, resolved: false }
+      openInTime(opening, video, { timeoutMs: 20000, onlyWhileVisible })
+        .then(() => { run.resolved = true }, e => { run.error = e })
+      return run
+    }
+
+    it('gives up on a source that never answers', async () => {
+      const run = open(new Promise(() => {}))
+      await vi.advanceTimersByTimeAsync(20000)
+      expect(run.error).toMatchObject({ name: 'VideoWaitError', kind: 'slow' })
+      expect(vi.getTimerCount()).toBe(0)
+    })
+
+    // A single file with its index at the end has to arrive whole.
+    it('gives a file time for as long as it is still arriving', async () => {
+      const video = document.createElement('video')
+      const run = open(new Promise(() => {}), false, video)
+      for (let i = 0; i < 4; i++) {
+        await vi.advanceTimersByTimeAsync(15000)
+        video.dispatchEvent(new Event('progress'))
+      }
+      await vi.advanceTimersByTimeAsync(19999)
+      expect(run.error).toBeNull()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(run.error).toMatchObject({ kind: 'slow' })
+      video.dispatchEvent(new Event('progress'))
+      expect(vi.getTimerCount()).toBe(0)
+    })
+
+    it('passes a source on as it settles, and leaves no timer', async () => {
+      const opened = open(Promise.resolve())
+      const failed = open(Promise.reject(new Error('404')))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(opened.resolved).toBe(true)
+      expect(failed.error).toMatchObject({ message: '404' })
+      expect(vi.getTimerCount()).toBe(0)
+    })
+
+    it('holds its clock while the page is out of sight', async () => {
+      visibility = 'hidden'
+      const run = open(new Promise(() => {}), true)
+      await vi.advanceTimersByTimeAsync(600_000)
+      expect(run.error).toBeNull()
+      show('visible')
+      await vi.advanceTimersByTimeAsync(20000)
+      expect(run.error).toMatchObject({ kind: 'slow', wasHidden: true })
+    })
+  })
+
+  it('waits the whole time without stuckAfterMs, and still says stuck', async () => {
+    const run = wait({ timeoutMs: 20000, mediaArrived: Promise.resolve() })
+    await vi.advanceTimersByTimeAsync(19999)
+    expect(run.error).toBeNull()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(run.error?.kind).toBe('stuck')
+  })
+
+  it('leaves no timer behind when the frame comes after the data', async () => {
+    const run = wait({ timeoutMs: 20000, stuckAfterMs: 8000, mediaArrived: Promise.resolve() })
+    await vi.advanceTimersByTimeAsync(1000)
+    run.video.fire('canplay')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(run.resolved).toBe(true)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('does not start the stuck clock for data that arrives after the frame', async () => {
+    let arrive = (): void => {}
+    const run = wait({ stuckAfterMs: 8000, mediaArrived: new Promise(r => { arrive = r }) })
+    run.video.fire('canplay')
+    arrive()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(run.resolved).toBe(true)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('names the error play() was refused with', async () => {
+    const video = fakeVideo('dead')
+    video.play = () => Promise.reject(Object.assign(new Error('no'), { name: 'NotAllowedError' }))
+    const run = wait({ timeoutMs: 1000 }, video)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(run.error?.playRefusal).toBe('NotAllowedError')
+  })
+
+  // A visitor who follows a link from a chat app and goes back to it
+  // must not return to a failure their absence caused.
+  it('holds the clock while the page is out of sight, and starts it again on return', async () => {
+    const run = wait({ timeoutMs: 20000, stuckAfterMs: 8000, mediaArrived: Promise.resolve(), onlyWhileVisible: true })
+    await vi.advanceTimersByTimeAsync(7000)
+    show('hidden')
+    await vi.advanceTimersByTimeAsync(600_000)
+    expect(run.error).toBeNull()
+    show('visible')
+    await vi.advanceTimersByTimeAsync(7999)
+    expect(run.error).toBeNull()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(run.error?.kind).toBe('stuck')
+    expect(run.error?.wasHidden).toBe(true)
+  })
+
+  it('starts no clock for a page that opened out of sight until it is seen', async () => {
+    visibility = 'hidden'
+    const run = wait({ timeoutMs: 20000, onlyWhileVisible: true })
+    await vi.advanceTimersByTimeAsync(600_000)
+    expect(run.error).toBeNull()
+    show('visible')
+    await vi.advanceTimersByTimeAsync(20000)
+    expect(run.error?.wasHidden).toBe(true)
+  })
+
+  // An output window may never report itself visible.
+  it('counts hidden time for a caller that did not ask otherwise', async () => {
+    visibility = 'hidden'
+    const run = wait({ timeoutMs: 20000 })
+    await vi.advanceTimersByTimeAsync(20000)
+    expect(run.error?.kind).toBe('slow')
+  })
+
+  it('stops listening for visibility on either outcome', async () => {
+    const added = vi.spyOn(document, 'addEventListener')
+    const removed = vi.spyOn(document, 'removeEventListener')
+    const handlers = (spy: typeof added | typeof removed): Set<unknown> =>
+      new Set(spy.mock.calls.filter(([type]) => type === 'visibilitychange').map(([, handler]) => handler))
+    const opts = { timeoutMs: 1000, stuckAfterMs: 500, mediaArrived: Promise.resolve(), onlyWhileVisible: true }
+    const failed = wait(opts)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(failed.error).not.toBeNull()
+    const shown = wait(opts)
+    await vi.advanceTimersByTimeAsync(0)
+    shown.video.fire('canplay')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(shown.resolved).toBe(true)
+    expect(handlers(added).size).toBeGreaterThan(0)
+    expect(handlers(removed)).toEqual(handlers(added))
+  })
+})
+
 // ---------------------------------------------------------------------------
 // playableStart
 // ---------------------------------------------------------------------------

@@ -15,15 +15,34 @@
     padding: calc(2rem * var(--ui-scale));
     border-radius: calc(8px * var(--ui-scale));
     text-align: center;
-    max-width: calc(400px * var(--ui-scale));
+    /* Its own width, not what fits beside `left: 50%`: on a phone that
+       is half the screen, and the message wrapped every two words. */
+    width: max-content;
+    max-width: min(calc(400px * var(--ui-scale)), calc(100vw - 2rem));
+    box-sizing: border-box;
     z-index: 9000;
     pointer-events: auto;
 }
 
+/* Some messages carry a web address, which has nowhere to break. */
+#error-text {
+    font-size: calc(1rem * var(--ui-scale));
+    overflow-wrap: anywhere;
+}
+
+.error-actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: calc(0.75rem * var(--ui-scale));
+    margin-block-start: calc(1rem * var(--ui-scale));
+}
+
+#error-retry,
 #error-dismiss {
-    display: block;
-    margin: calc(1rem * var(--ui-scale)) auto 0;
-    background: var(--white-o15);
+    /* Darker than the card, not lighter: white over this red leaves the
+       label under 4.5:1. */
+    background: rgba(0, 0, 0, 0.25);
     border: 1px solid var(--white-o30);
     color: var(--color-text);
     border-radius: calc(4px * var(--ui-scale));
@@ -34,8 +53,15 @@
     min-width: max(44px, calc(44px * var(--ui-scale)));
 }
 
+#error-retry:hover,
 #error-dismiss:hover {
-    background: rgba(255, 255, 255, 0.25);
+    background: rgba(0, 0, 0, 0.4);
+}
+
+/* The accent ring is about 1.4:1 on the red card. */
+#error-retry:focus-visible,
+#error-dismiss:focus-visible {
+    outline-color: var(--color-text);
 }
 
 /* --- Browse overlay --- */

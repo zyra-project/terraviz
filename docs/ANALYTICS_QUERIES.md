@@ -210,6 +210,13 @@ the four server-stamped blobs. Order is alphabetical by field name
 | `double1` | `client_offset_ms` |
 | `double2` | `dwell_ms` |
 
+Only for a layer that loaded. Before late December 2026 three things were
+wrong: leaving a dataset whose load had failed sent one too, and so did a
+tour's first load into an empty globe, both with a `dwell_ms` of 0; a
+`tour` row carried the `layer_id` of the dataset that came next, with the
+dwell of the one that left; and a dataset a tour unloaded without loading
+another sent its row only at the next load there, if there was one.
+
 ### `camera_settled` (Tier A)
 
 | Position | Field |
@@ -579,6 +586,45 @@ with nothing sent after about 66 s. Their errors carry no stack, so no `error_de
 Desktop output windows never emit an
 `error`: a stream that dies there arrives as `output_failure` with
 `kind = 'hls-stalled'`, below.
+
+`code = 'no_frame'`, under `category = 'hls'`, is the app's own and new
+in December 2026: a video that never showed a frame, one row per try, up
+to three alike in one page load.
+Its `message_class` is words in a fixed order, `stuck mse arrived try1
+ready1 buf0 hidden bufferAppendError NotAllowedError`:
+
+- `stuck` (the browser's player had its turn and did nothing) or `slow`
+  (no video data arrived in time);
+- what was playing it: `mse` (hls.js), `native` (the browser's own HLS)
+  or `file`;
+- for `mse`, how far it got: `closed` (the browser never opened the
+  player, so no video was asked for), `open` (no video asked for yet:
+  the manifest or a playlist was still owed), `asked`, `held` (the
+  browser told hls.js to stop downloading, which only the iPhone's
+  ManagedMediaSource does) or `arrived`;
+- the try, the element's `readyState`, and whether it had anything
+  buffered;
+- then, where there is one, `hidden` if the page was out of sight during
+  the wait, hls.js's latest error, and the name `play()` was refused
+  with (`AbortError` is an interruption, such as hls.js reattaching the
+  element, not a refusal).
+
+Only a `stuck mse` first try is tried again, so a rescue is a `stuck mse
+try1` row followed in the same session, with no `try2` row between, by a
+`layer_loaded` whose `load_ms` is over 8000, since it includes the first
+wait. Without the `load_ms` a visitor who gave up and opened another
+dataset counts too, and even with it the match is approximate, because
+the row has no dataset id. Rescued loads count as errors, so errors per
+session rise with this code.
+A load the visitor had already left is not reported. The operating
+system is only on `session_start`, which a deep-linked load holds back
+until it ends, so a visitor who leaves during the wait can send these
+rows without one. In Research an `error_detail` follows.
+
+From the same release a manifest that will not load, other than for a 4xx
+answer, is asked for up to four times, so it sends up to three `hls` rows
+(`networkError: manifestLoadError`), or `stream` rows from the output
+page, where it sent one.
 
 ### `output_added` / `output_removed` / `output_failure` (Tier A)
 

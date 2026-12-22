@@ -980,3 +980,217 @@ describe('loadVideoDataset — failure cleanup', () => {
     expect((err as Error).message).toBe('index unreadable')
   })
 })
+
+// ---------------------------------------------------------------------------
+// loadVideoDataset — a video that never shows a frame
+// ---------------------------------------------------------------------------
+
+/**
+ * The 2026-12-22 iPhone report: the app loaded, the video sat out its 20
+ * seconds, the visitor was told to check a connection that was fine, and
+ * nothing recorded why.
+ */
+describe('loadVideoDataset — a video that never shows a frame', () => {
+  afterEach(() => {
+    vi.resetModules()
+    vi.doUnmock('./hlsService')
+    vi.doUnmock('./downloadService')
+    vi.doUnmock('./catalogSource')
+    vi.doUnmock('../analytics')
+    vi.doUnmock('../utils/mediaReadiness')
+  })
+
+  type Outcome = 'frame' | 'slow' | 'stuck'
+
+  /** Load with each attempt's wait ending as given, and log what happened. */
+  async function load(
+    outcomes: Outcome[],
+    options: { isWanted?: () => boolean } = {},
+    player: 'mse' | 'native' = 'mse',
+    /** Runs as each attempt's wait begins. */
+    onWait: (attempt: number) => void = () => {},
+  ) {
+    let painted = 0
+    const log: string[] = []
+    const reports: Array<{ category: string; message: string; code: unknown }> = []
+    const waits: Array<Record<string, unknown>> = []
+    let made = 0
+    vi.resetModules()
+    vi.doMock('./hlsService', () => ({
+      HLSService: class {
+        hasAudio = false
+        mediaOpened = Promise.resolve()
+        mediaArrived = Promise.resolve()
+        id = ++made
+        constructor() { log.push(`new ${this.id}`) }
+        createVideo() {
+          const video = document.createElement('video')
+          video.play = () => Promise.reject(new Error('not in this test'))
+          Object.defineProperty(video, 'buffered', { value: { length: 0 } })
+          return video
+        }
+        loadStream(url: string) { log.push(`load ${this.id} ${url}`); return Promise.resolve() }
+        getLastStreamError() { return 'bufferAppendError' }
+        getPlayerPath() { return player }
+        getStreamStage() { return player === 'mse' ? 'arrived' : null }
+        destroy() { log.push(`destroy ${this.id}`) }
+      },
+    }))
+    vi.doMock('./downloadService', () => ({
+      getDownload: () => Promise.resolve(null),
+      getDownloadPath: () => Promise.resolve(null),
+      isZipDownloadable: () => false,
+    }))
+    vi.doMock('./catalogSource', async (original) => ({
+      ...(await original<object>()),
+      isManifestUrl: () => true,
+      apiFetch: () => {
+        log.push('manifest')
+        return Promise.resolve(new Response(JSON.stringify({ kind: 'video', hls: 'm.m3u8', files: [], duration: 3 })))
+      },
+    }))
+    vi.doMock('../analytics', async (original) => ({
+      ...(await original<object>()),
+      reportError: (category: string, e: Error & { code?: unknown }) =>
+        reports.push({ category, message: e.message, code: e.code }),
+    }))
+    vi.doMock('../utils/mediaReadiness', async (original) => {
+      const real = await original<typeof import('../utils/mediaReadiness')>()
+      return {
+        ...real,
+        waitForDecodableFrame: (_v: unknown, o: Record<string, unknown>) => {
+          waits.push(o)
+          onWait(waits.length)
+          const outcome = outcomes[waits.length - 1]
+          return outcome === 'frame'
+            ? Promise.resolve()
+            : Promise.reject(new real.VideoWaitError(outcome, 'NotAllowedError', true))
+        },
+      }
+    })
+    const { loadVideoDataset } = await import('./datasetLoader')
+    const result = await loadVideoDataset(
+      makeDataset(),
+      { setVideoTexture: () => { painted++; return { needsUpdate: false } } } as never,
+      {} as never,
+      false,
+      {} as never,
+      {} as never,
+      { isPrimary: false, ...options },
+    ).then(r => ({ ok: true as const, service: r.hlsService as unknown as { id: number } }),
+      (error: unknown) => ({ ok: false as const, error }))
+    return { log, reports, waits, painted, result }
+  }
+
+  it('tries a stuck video once more, with a fresh player, and shows it', async () => {
+    const { log, reports, waits, result } = await load(['stuck', 'frame'])
+    // One manifest, and the first player gone before the second is made.
+    expect(log).toEqual(['new 1', 'manifest', 'load 1 m.m3u8', 'destroy 1', 'new 2', 'load 2 m.m3u8'])
+    expect(result).toMatchObject({ ok: true, service: { id: 2 } })
+    expect(reports).toEqual([{
+      category: 'hls',
+      message: 'stuck mse arrived try1 ready0 buf0 hidden bufferAppendError NotAllowedError',
+      code: 'no_frame',
+    }])
+    // The second player is given longer, for a device that is only slow.
+    expect(waits[1].stuckAfterMs).toBeGreaterThan(waits[0].stuckAfterMs as number)
+  })
+
+  it('gives up after the second try, reports both, and leaves no player', async () => {
+    const { log, reports, result } = await load(['stuck', 'stuck'])
+    expect(result).toMatchObject({ ok: false, error: { name: 'VideoWaitError', kind: 'stuck' } })
+    expect(reports.map(r => r.message.match(/^\w+|try\d/g)?.join(' '))).toEqual(['stuck try1', 'stuck try2'])
+    expect(log.filter(l => l.startsWith('destroy'))).toEqual(['destroy 1', 'destroy 2'])
+  })
+
+  it('does not start a slow download over', async () => {
+    const { log, reports, result } = await load(['slow'])
+    expect(result).toMatchObject({ ok: false, error: { kind: 'slow' } })
+    expect(reports).toHaveLength(1)
+    expect(log).toEqual(['new 1', 'manifest', 'load 1 m.m3u8', 'destroy 1'])
+  })
+
+  it('does not start the browser\'s own player over', async () => {
+    // Its wait already ran the whole 20 s.
+    const { log, reports } = await load(['stuck'], {}, 'native')
+    expect(log).toEqual(['new 1', 'manifest', 'load 1 m.m3u8', 'destroy 1'])
+    expect(reports[0].message).toMatch(/^stuck native try1 /)
+  })
+
+  it('neither tries again nor reports a load nobody wants any more', async () => {
+    const { log, reports, result } = await load(['stuck'], { isWanted: () => false })
+    expect(result).toMatchObject({ ok: false, error: { name: 'LoadSupersededError' } })
+    expect(log).toEqual(['new 1', 'manifest', 'load 1 m.m3u8', 'destroy 1'])
+    expect(reports).toEqual([])
+  })
+
+  it('does not report a second try that was left during its wait', async () => {
+    let wanted = true
+    const { reports } = await load(['stuck', 'stuck'], { isWanted: () => wanted }, 'mse', attempt => {
+      if (attempt === 2) wanted = false
+    })
+    expect(reports.map(r => r.message.match(/try\d/)?.[0])).toEqual(['try1'])
+  })
+
+  // The visitor picked another dataset, and this one's video came late.
+  it('does not cover the globe with a video nobody wants any more', async () => {
+    let wanted = true
+    const { log, painted, result } = await load(['frame'], { isWanted: () => wanted }, 'mse', () => { wanted = false })
+    expect(result).toMatchObject({ ok: false, error: { name: 'LoadSupersededError' } })
+    expect(painted).toBe(0)
+    expect(log.at(-1)).toBe('destroy 1')
+  })
+
+  it('fits the real sanitizer with hls.js\'s long error names', async () => {
+    const { sanitizeMessage } = await import('../analytics/errorCapture')
+    const message = 'stuck mse arrived try1 ready0 buf0 hidden bufferAppendError NotAllowedError'
+    expect(sanitizeMessage(message)).toBe(message)
+    // The longest name a stream without DRM can give: the words that say
+    // what happened survive the cut.
+    expect(sanitizeMessage('stuck mse arrived try2 ready0 buf0 hidden bufferIncompatibleCodecsError NotAllowedError'))
+      .toMatch(/^stuck mse arrived try2 ready0 buf0 hidden bufferIncompatibleCodecsError/)
+  })
+})
+
+describe('loadImageDataset', () => {
+  afterEach(() => { vi.unstubAllGlobals() })
+
+  /** Load an image that decodes once `whileLoading` has run. */
+  async function load(options: Record<string, unknown>, whileLoading: () => void) {
+    vi.stubGlobal('Image', class {
+      onload = (): void => {}
+      set src(_url: string) { queueMicrotask(() => { whileLoading(); this.onload() }) }
+    })
+    const updateTexture = vi.fn()
+    const showPlaybackControls = vi.fn()
+    const { loadImageDataset } = await import('./datasetLoader')
+    const error = await loadImageDataset(
+      makeDataset({ format: 'image/png', dataLink: 'https://example.com/a.png' }),
+      { updateTexture } as never,
+      {} as never,
+      false,
+      { showPlaybackControls, showTimeLabel: () => {} },
+      options,
+    ).then(() => null, (e: Error) => e)
+    return { error, updateTexture, showPlaybackControls }
+  }
+
+  // The visitor went home, or picked something else, while it loaded.
+  it('does not cover the globe with a picture nobody wants any more', async () => {
+    let wanted = true
+    const { error, updateTexture, showPlaybackControls } =
+      await load({ isWanted: () => wanted }, () => { wanted = false })
+    expect(error).toMatchObject({ name: 'LoadSupersededError' })
+    expect(updateTexture).not.toHaveBeenCalled()
+    expect(showPlaybackControls).not.toHaveBeenCalled()
+  })
+
+  it('leaves the transport to a globe that became the active one meanwhile', async () => {
+    let primary = true
+    const { error, updateTexture, showPlaybackControls } =
+      await load({ isPrimary: () => primary }, () => { primary = false })
+    expect(error).toBeNull()
+    expect(updateTexture).toHaveBeenCalledTimes(1)
+    expect(showPlaybackControls).not.toHaveBeenCalled()
+  })
+})

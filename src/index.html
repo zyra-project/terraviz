@@ -262,7 +262,10 @@
                 <div id="caption-overlay" aria-live="polite"></div>
                 <div id="error-message" class="hidden" role="alert">
                     <span id="error-text"></span>
-                    <button id="error-dismiss" aria-label="Dismiss error" data-i18n-aria-label="error.dismiss.aria">&#x2715;</button>
+                    <div class="error-actions">
+                        <button id="error-retry" class="hidden" type="button" data-i18n="error.retry">Try again</button>
+                        <button id="error-dismiss" type="button" aria-label="Dismiss error" data-i18n-aria-label="error.dismiss.aria">&#x2715;</button>
+                    </div>
                 </div>
 
                 <!-- Enter immersive mode — shown only on WebXR-capable browsers.
