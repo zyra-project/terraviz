@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Zyra Project
 
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { HLSService, capLevelForWidth, measuredBandwidthBps, selectRendition } from './hlsService'
 import { until } from '../test-utils'
 
@@ -15,12 +15,14 @@ const hlsMock = vi.hoisted(() => ({
   handlers: new Map<string, (e: string, d: unknown) => void>(),
   instance: null as null | {
     startLoad: ReturnType<typeof vi.fn>
+    loadSource: ReturnType<typeof vi.fn>
     recoverMediaError: ReturnType<typeof vi.fn>
     destroy: ReturnType<typeof vi.fn>
     levels: Array<{ width: number; height: number; bitrate: number; details?: { totalduration: number } }>
     currentLevel: number
     nextLevel: number
     autoLevelCapping: number
+    bufferingEnabled: boolean
   },
   reset(): void {
     this.handlers.clear()
@@ -48,6 +50,7 @@ vi.mock('hls.js', () => {
         currentLevel: 0,
         nextLevel: -1,
         autoLevelCapping: -1,
+        bufferingEnabled: true,
         audioTracks: [],
         startLoad: vi.fn(),
         recoverMediaError: vi.fn(),
@@ -62,6 +65,9 @@ vi.mock('hls.js', () => {
         LEVEL_LOADED: 'hlsLevelLoaded',
         LEVEL_SWITCHED: 'hlsLevelSwitched',
         FRAG_LOADED: 'hlsFragLoaded',
+        MEDIA_ATTACHED: 'hlsMediaAttached',
+        FRAG_LOADING: 'hlsFragLoading',
+        FRAG_PARSED: 'hlsFragParsed',
         ERROR: 'hlsError',
       },
       ErrorTypes: {
@@ -1063,6 +1069,174 @@ describe('HLSService rendition hold', () => {
     expect(hlsMock.instance!.nextLevel).toBe(-1)
   })
 })
+
+// ---------------------------------------------------------------------------
+// What tells a slow download from a stuck player
+// ---------------------------------------------------------------------------
+describe('HLSService: how far a load has got', () => {
+  beforeEach(() => hlsMock.reset())
+
+  const frag = (type: 'main' | 'audio' = 'main') => ({
+    frag: { type, level: 0, stats: { loaded: 1000, loading: { start: 0, first: 1, end: 2 } } },
+  })
+
+  async function settled(promise: Promise<void>): Promise<boolean> {
+    let yes = false
+    void promise.then(() => { yes = true })
+    await Promise.resolve()
+    await Promise.resolve()
+    return yes
+  }
+
+  it('says whose turn it is, from a closed player to video in hand', async () => {
+    const svc = new HLSService()
+    expect(svc.getStreamStage()).toBeNull()
+    void svc.loadStream('https://example.com/s.m3u8', document.createElement('video'))
+    expect(svc.getStreamStage()).toBe('closed')
+    expect(await settled(svc.mediaOpened)).toBe(false)
+
+    hlsMock.fire('hlsMediaAttached')
+    expect(svc.getStreamStage()).toBe('open')
+    expect(await settled(svc.mediaOpened)).toBe(true)
+
+    hlsMock.fire('hlsFragLoading', frag())
+    expect(svc.getStreamStage()).toBe('asked')
+    // The bandwidth probe gets this far and no further: hls.js loads it
+    // and throws it away.
+    hlsMock.fire('hlsFragLoaded', frag())
+    expect(await settled(svc.mediaArrived)).toBe(false)
+
+    hlsMock.fire('hlsFragParsed', frag())
+    expect(svc.getStreamStage()).toBe('arrived')
+    expect(await settled(svc.mediaArrived)).toBe(true)
+
+    // The next fragment, and a recovery that attaches again.
+    hlsMock.fire('hlsFragLoading', frag())
+    hlsMock.fire('hlsMediaAttached')
+    expect(svc.getStreamStage()).toBe('arrived')
+  })
+
+  // The iPhone's ManagedMediaSource can tell hls.js to stop before the
+  // first fragment. Nothing is then on its way, and the network is not
+  // why.
+  it('says when the browser has told it to stop downloading', () => {
+    const svc = new HLSService()
+    void svc.loadStream('https://example.com/s.m3u8', document.createElement('video'))
+    hlsMock.instance!.bufferingEnabled = false
+    expect(svc.getStreamStage()).toBe('closed')
+    hlsMock.fire('hlsMediaAttached')
+    expect(svc.getStreamStage()).toBe('held')
+    hlsMock.fire('hlsFragLoading', frag())
+    expect(svc.getStreamStage()).toBe('held')
+    hlsMock.instance!.bufferingEnabled = true
+    expect(svc.getStreamStage()).toBe('asked')
+    // Once a buffer is full enough it stops too, which is ordinary.
+    hlsMock.fire('hlsFragParsed', frag())
+    hlsMock.instance!.bufferingEnabled = false
+    expect(svc.getStreamStage()).toBe('arrived')
+  })
+
+  it('does not take a separate audio track for the video', async () => {
+    const svc = new HLSService()
+    void svc.loadStream('https://example.com/s.m3u8', document.createElement('video'))
+    hlsMock.fire('hlsMediaAttached')
+    hlsMock.fire('hlsFragLoading', frag('audio'))
+    hlsMock.fire('hlsFragParsed', frag('audio'))
+    expect(svc.getStreamStage()).toBe('open')
+    expect(await settled(svc.mediaArrived)).toBe(false)
+  })
+
+  it('has no player to open for a single file', async () => {
+    const svc = new HLSService()
+    void svc.loadDirect('https://example.com/v.mp4', document.createElement('video'))
+    expect(svc.getStreamStage()).toBeNull()
+    expect(await settled(svc.mediaOpened)).toBe(true)
+  })
+
+  // hls.js's `startLoad` never asks for the manifest again, so a load
+  // that recovered with it here sat waiting for good.
+  describe('when the manifest will not load', () => {
+    beforeEach(() => { vi.useFakeTimers() })
+    afterEach(() => { vi.useRealTimers() })
+    const failManifest = (): void =>
+      hlsMock.fire('hlsError', { fatal: true, type: 'networkError', details: 'manifestLoadError' })
+
+    it('asks again, waiting longer each time, and rejects once retries are spent', async () => {
+      const svc = new HLSService({ reportError: () => {} })
+      const failed = expect(svc.loadStream('https://example.com/s.m3u8', document.createElement('video')))
+        .rejects.toThrow('HLS network error after 3 retries: manifestLoadError')
+      const hls = hlsMock.instance!
+      for (const [wait, asked] of [[500, 2], [1000, 3], [2000, 4]]) {
+        failManifest()
+        vi.advanceTimersByTime(wait - 1)
+        expect(hls.loadSource.mock.calls.length).toBe(asked - 1)
+        vi.advanceTimersByTime(1)
+        expect(hls.loadSource.mock.calls.length).toBe(asked)
+      }
+      failManifest()
+      await failed
+      expect(hls.startLoad).not.toHaveBeenCalled()
+    })
+
+    it('takes a 4xx for an answer, so that the caller\'s MP4 is not kept waiting', async () => {
+      const svc = new HLSService({ reportError: () => {} })
+      const failed = expect(svc.loadStream('https://example.com/s.m3u8', document.createElement('video')))
+        .rejects.toThrow('HLS manifest error: 404')
+      hlsMock.fire('hlsError', { fatal: true, type: 'networkError', details: 'manifestLoadError', response: { code: 404 } })
+      await failed
+      vi.advanceTimersByTime(10_000)
+      expect(hlsMock.instance!.loadSource).toHaveBeenCalledTimes(1)
+    })
+
+    it('asks for nothing once the player has gone, or moved to a file', () => {
+      for (const leave of [
+        (svc: HLSService) => svc.destroy(),
+        (svc: HLSService) => { void svc.loadDirect('https://example.com/v.mp4', document.createElement('video')) },
+        (svc: HLSService) => { void svc.loadStream('https://example.com/other.m3u8', document.createElement('video')) },
+      ]) {
+        const svc = new HLSService({ reportError: () => {} })
+        void svc.loadStream('https://example.com/s.m3u8', document.createElement('video'))
+        const first = hlsMock.instance!
+        failManifest()
+        leave(svc)
+        vi.advanceTimersByTime(10_000)
+        expect(first.loadSource).toHaveBeenCalledTimes(1)
+        if (hlsMock.instance !== first) expect(hlsMock.instance!.loadSource).toHaveBeenCalledTimes(1)
+      }
+    })
+  })
+
+  // `recoverMediaError` never asks for the manifest again either.
+  it('rejects at once when the browser can decode none of the levels', async () => {
+    const svc = new HLSService({ reportError: () => {} })
+    const failed = expect(svc.loadStream('https://example.com/s.m3u8', document.createElement('video')))
+      .rejects.toThrow('manifestIncompatibleCodecsError')
+    hlsMock.fire('hlsError', { fatal: true, type: 'mediaError', details: 'manifestIncompatibleCodecsError' })
+    await failed
+    expect(hlsMock.instance!.recoverMediaError).not.toHaveBeenCalled()
+  })
+
+  it('keeps the latest error, one hls.js retries in silence included', () => {
+    const svc = new HLSService()
+    expect(svc.getLastStreamError()).toBeNull()
+    void svc.loadStream('https://example.com/s.m3u8', document.createElement('video'))
+    hlsMock.fire('hlsError', { fatal: false, type: 'mediaError', details: 'bufferAppendError' })
+    expect(svc.getLastStreamError()).toBe('bufferAppendError')
+  })
+
+  it('names what is playing, and forgets the last stream\'s error with it', () => {
+    const svc = new HLSService()
+    expect(svc.getPlayerPath()).toBeNull()
+    const video = document.createElement('video')
+    void svc.loadStream('https://example.com/s.m3u8', video)
+    expect(svc.getPlayerPath()).toBe('mse')
+    hlsMock.fire('hlsError', { fatal: false, type: 'mediaError', details: 'bufferAppendError' })
+    void svc.loadDirect('https://example.com/v.mp4', video)
+    expect(svc.getPlayerPath()).toBe('file')
+    expect(svc.getLastStreamError()).toBeNull()
+  })
+})
+
 
 // ---------------------------------------------------------------------------
 // The fallback takes the element over cleanly
