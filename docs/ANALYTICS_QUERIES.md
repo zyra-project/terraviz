@@ -593,8 +593,10 @@ to three alike in one page load.
 Its `message_class` is words in a fixed order, `stuck mse arrived try1
 ready1 buf0 hidden bufferAppendError NotAllowedError`:
 
-- `stuck` (the browser's player had its turn and did nothing) or `slow`
-  (no video data arrived in time);
+- `stuck` (the browser's player had its turn and did nothing), `refused`
+  (the same, after the browser would not play the video without a tap or a
+  click; for `native` and `file`, which cannot say what arrived, any wait
+  that failed after that) or `slow` (no video data arrived in time);
 - what was playing it: `mse` (hls.js), `native` (the browser's own HLS)
   or `file`;
 - for `mse`, how far it got: `closed` (the browser never opened the
@@ -608,6 +610,15 @@ ready1 buf0 hidden bufferAppendError NotAllowedError`:
   the wait, hls.js's latest error, and the name `play()` was refused
   with (`AbortError` is an interruption, such as hls.js reattaching the
   element, not a refusal).
+
+A `refused try1` row is a request, not a fault: the visitor was asked to
+press "Load video". A `layer_loaded` later in the session is usually that
+working, with its `load_ms` counted from the press and the first load's
+`trigger`; leave out `trigger = 'tour'`, since a tour asks nothing and goes
+on to its next dataset. A `refused try2` follows a `stuck try1`, whose error
+is what the visitor saw. Until the release that added the word (later in
+December 2026) the same case is a `stuck` row that ends in
+`NotAllowedError`, twice per load for `mse`.
 
 Only a `stuck mse` first try is tried again, so a rescue is a `stuck mse
 try1` row followed in the same session, with no `try2` row between, by a

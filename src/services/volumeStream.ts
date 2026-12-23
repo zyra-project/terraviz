@@ -548,6 +548,9 @@ export interface VolumeStreamOptions {
   resetAssembly: () => void
   /** Called once, with why, when the stream stops itself. Not called by `dispose`. */
   onFailure: (reason: VolumeStreamFailure, detail?: unknown) => void
+  /** A player the visitor's tap has allowed to play (`playerFromTap`).
+   *  The stream owns it from here, started or not. */
+  player?: AtlasLoader | null
   /** Whether to hold the atlas still: a VR session, which shows the
    *  companion and stops frame callbacks. Asked at each correction. */
   suspended?: () => boolean
@@ -732,6 +735,7 @@ export class VolumeStream {
   private readonly animationFrames: AnimationFrames | null
 
   constructor(private readonly options: VolumeStreamOptions) {
+    this.loader = options.player ?? null
     this.F = Math.max(1, options.layout.framesPerStep)
     this.H = options.heldCopies
     this.leadS = atlasLeadS(this.F, this.H)
@@ -797,7 +801,7 @@ export class VolumeStream {
       this.fail('no-frame-callback')
       return
     }
-    const loader = createLoader ? createLoader() : new HLSService()
+    const loader = this.loader ?? (createLoader ? createLoader() : new HLSService())
     this.loader = loader
     const video = loader.createVideo()
     this.video = video

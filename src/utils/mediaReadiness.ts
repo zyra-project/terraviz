@@ -47,11 +47,33 @@ export const VIDEO_END_THRESHOLD = 0.05
 export const VIDEO_STUCK_AFTER_MS = 8000
 
 /**
- * Why a wait for a first frame ended without one: `slow`, no video data
- * arrived in time, or `stuck`, the browser never opened the player for
- * the data, told it to stop downloading, or never made a frame of it.
+ * How long a player may stay shut once the browser has refused `play()`
+ * for want of a tap or a click (`NotAllowedError`).
+ *
+ * Some browsers load a video they refuse to play, so the refusal alone
+ * ends nothing. One that keeps the player shut has not been seen to
+ * relent: on 2026-12-22 an iPhone refused both of a load's tries, twice,
+ * without opening a player, and loaded in 1.8 s once "Try again" was
+ * tapped. So the visitor is asked for the tap early. A player that did
+ * open keeps `VIDEO_STUCK_AFTER_MS` for its first frame: nothing says a
+ * slow phone needs less, and giving up ends a player about to work.
  */
-export type VideoWaitFailure = 'slow' | 'stuck'
+export const VIDEO_REFUSED_AFTER_MS = 2000
+
+/**
+ * Why a wait for a first frame ended without one: `slow`, no video data
+ * arrived in time; `stuck`, the browser never opened the player for the
+ * data, told it to stop downloading, or never made a frame of it; or
+ * `refused`, the same after the browser would not play it without a tap
+ * or a click, which is what it needs.
+ */
+export type VideoWaitFailure = 'slow' | 'stuck' | 'refused'
+
+const FAILURE_MESSAGES: Record<VideoWaitFailure, string> = {
+  slow: 'Video took too long to load — check your connection and try again',
+  stuck: 'Video player stuck: the browser never showed a frame',
+  refused: 'Video not started: the browser wants a tap or a click first',
+}
 
 /** A wait for a first frame that ended without one. */
 export class VideoWaitError extends Error {
@@ -62,9 +84,7 @@ export class VideoWaitError extends Error {
     /** Whether the page was out of sight at any point in the wait. */
     readonly wasHidden = false,
   ) {
-    super(kind === 'stuck'
-      ? 'Video player stuck: the browser never showed a frame'
-      : 'Video took too long to load — check your connection and try again')
+    super(FAILURE_MESSAGES[kind])
     this.name = 'VideoWaitError'
   }
 }
@@ -80,9 +100,10 @@ export interface WaitForFrameOptions {
   mediaOpened?: Promise<void>
   /**
    * Settles when the first of the video's data has arrived
-   * (`HLSService.mediaArrived`). Without it, or where it never settles
-   * (the native and progressive paths), data counts as arrived if the
-   * element has any of it buffered when the wait gives up.
+   * (`HLSService.mediaArrived`). Without it, as on the native and
+   * progressive paths, which never say, data counts as arrived if the
+   * element has any of it buffered when the wait gives up, or if the
+   * browser refused to play it, since it may then never ask for any.
    */
   mediaArrived?: Promise<void>
   /**
@@ -95,7 +116,9 @@ export interface WaitForFrameOptions {
    * With `mediaOpened` and `mediaArrived`: give up as `stuck` once the
    * player has owed the next step for this long. `timeoutMs` then limits
    * only the download: it counts from when the player opened, and data
-   * that arrives in its last second still gets this long to show.
+   * that arrives in its last second still gets this long to show. A
+   * player the browser refused to play is `refused` instead, and gets
+   * `VIDEO_REFUSED_AFTER_MS` at most to open.
    */
   stuckAfterMs?: number
   /**
@@ -194,10 +217,12 @@ export function openInTime(
  * So the pipeline is **nudged**: muted playback is started and the
  * element is left running, because the SPA's caller plays it
  * immediately afterwards to capture a first frame, then pauses and
- * rewinds. A rejected `play()` costs the nudge and nothing else — and
- * an autoplay policy strict enough to refuse a muted element belongs
- * to an engine that prerolls on its own, which is the case the nudge
- * is not needed for.
+ * rewinds. A rejected `play()` costs the nudge and ends nothing by
+ * itself, since most engines that refuse a muted element preroll on
+ * their own. An iPhone can refuse one and then never open its player
+ * either, so with `stuckAfterMs` a refusal shortens the wait for it to
+ * open, and a wait that then fails is `refused`, for the caller to ask
+ * for a tap.
  *
  * `readyState >= 3` is checked first because an already-decodable
  * element must not be played at all: the fast path is a dataset
@@ -230,6 +255,7 @@ export function waitForDecodableFrame(
     let opened = !mediaOpened
     let arrived = false
     let playRefusal: string | null = null
+    const refused = (): boolean => playRefusal === 'NotAllowedError'
     const hidden = watchHidden()
     const cancels: Array<() => void> = [hidden.stop]
     /** Start a clock that ends the wait. Returns its cancel. */
@@ -252,7 +278,9 @@ export function waitForDecodableFrame(
       if (settled) return
       settle()
       const playersTurn = !opened || arrived || video.buffered.length > 0 || downloadHeld?.()
-      reject(new VideoWaitError(playersTurn ? 'stuck' : 'slow', playRefusal, hidden.wasHidden()))
+        || (refused() && !mediaArrived)
+      const kind = !playersTurn ? 'slow' : refused() ? 'refused' : 'stuck'
+      reject(new VideoWaitError(kind, playRefusal, hidden.wasHidden()))
     }
 
     function onCanPlay(): void {
@@ -285,6 +313,9 @@ export function waitForDecodableFrame(
     video.muted = true
     void video.play().catch((e: unknown) => {
       playRefusal = e instanceof Error && e.name ? e.name : 'unknown'
+      if (settled || !refused() || stuckAfterMs === undefined) return
+      if (!opened) nextClock(Math.min(stuckAfterMs, VIDEO_REFUSED_AFTER_MS))
+      else if (!mediaArrived) nextClock(stuckAfterMs)
     })
   })
 }

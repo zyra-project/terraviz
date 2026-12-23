@@ -1000,12 +1000,12 @@ describe('loadVideoDataset — a video that never shows a frame', () => {
     vi.doUnmock('../utils/mediaReadiness')
   })
 
-  type Outcome = 'frame' | 'slow' | 'stuck'
+  type Outcome = 'frame' | 'slow' | 'stuck' | 'refused'
 
   /** Load with each attempt's wait ending as given, and log what happened. */
   async function load(
     outcomes: Outcome[],
-    options: { isWanted?: () => boolean } = {},
+    options: { isWanted?: () => boolean; takePlayer?: () => unknown } = {},
     player: 'mse' | 'native' = 'mse',
     /** Runs as each attempt's wait begins. */
     onWait: (attempt: number) => void = () => {},
@@ -1076,7 +1076,7 @@ describe('loadVideoDataset — a video that never shows a frame', () => {
       false,
       {} as never,
       {} as never,
-      { isPrimary: false, ...options },
+      { isPrimary: false, ...options } as never,
     ).then(r => ({ ok: true as const, service: r.hlsService as unknown as { id: number } }),
       (error: unknown) => ({ ok: false as const, error }))
     return { log, reports, waits, painted, result }
@@ -1108,6 +1108,47 @@ describe('loadVideoDataset — a video that never shows a frame', () => {
     expect(result).toMatchObject({ ok: false, error: { kind: 'slow' } })
     expect(reports).toHaveLength(1)
     expect(log).toEqual(['new 1', 'manifest', 'load 1 m.m3u8', 'destroy 1'])
+  })
+
+  it('does not start over a video the browser wants a tap for', async () => {
+    const { log, reports, result } = await load(['refused'])
+    expect(result).toMatchObject({ ok: false, error: { kind: 'refused' } })
+    expect(reports.map(r => r.message)).toEqual([
+      'refused mse arrived try1 ready0 buf0 hidden bufferAppendError NotAllowedError',
+    ])
+    expect(log).toEqual(['new 1', 'manifest', 'load 1 m.m3u8', 'destroy 1'])
+  })
+
+  // The first player was allowed (a tap made it) and stuck; the second,
+  // made since, was not.
+  it('says the player stuck when only the second try was refused', async () => {
+    const { reports, result } = await load(['stuck', 'refused'])
+    expect(result).toMatchObject({ ok: false, error: { kind: 'stuck' } })
+    expect(reports.map(r => r.message.match(/^\w+|try\d/g)?.join(' '))).toEqual(['stuck try1', 'refused try2'])
+  })
+
+  it('tells the wait only of arrivals the player can report', async () => {
+    expect((await load(['frame'])).waits[0].mediaArrived).toBeInstanceOf(Promise)
+    expect((await load(['frame'], {}, 'native')).waits[0].mediaArrived).toBeUndefined()
+  })
+
+  it('plays the video in the player a tap has allowed, and ends that one if it fails', async () => {
+    const calls: string[] = []
+    const video = document.createElement('video')
+    const tapped = {
+      mediaOpened: Promise.resolve(),
+      mediaArrived: Promise.resolve(),
+      createVideo: () => video,
+      loadStream: (url: string) => { calls.push(`load ${url}`); return Promise.resolve() },
+      getLastStreamError: () => null,
+      getPlayerPath: () => 'mse',
+      getStreamStage: () => 'asked',
+      destroy: () => { calls.push('destroy') },
+    }
+    const { log, result } = await load(['slow'], { takePlayer: () => tapped })
+    expect(result).toMatchObject({ ok: false, error: { kind: 'slow' } })
+    expect(calls).toEqual(['load m.m3u8', 'destroy'])
+    expect(log).toEqual(['manifest'])
   })
 
   it('does not start the browser\'s own player over', async () => {

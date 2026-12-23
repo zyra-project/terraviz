@@ -3,6 +3,7 @@
 
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { until } from './test-utils'
+import { HLSService } from './services/hlsService'
 import { VideoWaitError } from './utils/mediaReadiness'
 
 /**
@@ -20,6 +21,7 @@ vi.mock('./services/dataService', () => ({
     fetchDatasets: vi.fn().mockResolvedValue([]),
     getDatasetById: (id: string) => ({
       id, title: `Title ${id}`, ...(id === 'tour' && { format: 'tour/json', dataLink: '/tour.json' }),
+      ...(id === 'volume' && { volume: { layout: { framesPerStep: 1 } } }),
     }),
     isImageDataset: () => false,
     isVideoDataset: () => true,
@@ -35,27 +37,41 @@ interface MediaLoad {
   id: string
   isWanted: () => boolean
   isPrimary: () => boolean
-  finish: () => void
+  takePlayer?: () => HLSService | null
+  finish: (video?: HTMLVideoElement) => void
   fail: (e: unknown) => void
 }
 const media = vi.hoisted(() => [] as MediaLoad[])
 vi.mock('./services/datasetLoader', async (original) => ({
   ...(await original<object>()),
   loadVideoDataset: (...args: unknown[]) => new Promise((resolve, reject) => {
-    const { isWanted, isPrimary } = args[6] as { isWanted: () => boolean; isPrimary: boolean | (() => boolean) }
+    const { isWanted, isPrimary, takePlayer } = args[6] as
+      Pick<MediaLoad, 'isWanted' | 'takePlayer'> & { isPrimary: boolean | (() => boolean) }
     media.push({
       id: (args[0] as { id: string }).id,
       isWanted,
+      takePlayer,
       isPrimary: () => (typeof isPrimary === 'function' ? isPrimary() : isPrimary),
-      finish: () => resolve({
+      finish: (video) => resolve({
         hlsService: {
-          destroy: () => {}, getVideo: () => null, getSourceUrl: () => null, onFatalError: () => {}, paused: true,
+          destroy: () => {}, getVideo: () => video ?? null, getSourceUrl: () => null, onFatalError: () => {}, paused: true,
         },
         videoTexture: { dispose: () => {}, needsUpdate: false },
       }),
       fail: reject,
     })
   }),
+}))
+
+/** What each 3D volume's own video was started with. */
+const atlases = vi.hoisted(() => [] as Array<{ player?: unknown }>)
+vi.mock('./services/volumeStream', async (original) => ({
+  ...(await original<object>()),
+  VolumeStream: class {
+    constructor(options: { player?: unknown }) { atlases.push(options) }
+    start(): void {}
+    dispose(): void {}
+  },
 }))
 
 interface Panel {
@@ -106,12 +122,15 @@ beforeEach(() => {
     <input id="elsewhere">`
   emit.mockClear()
   media.length = 0
+  atlases.length = 0
   overlays = new Set()
   primary = 0
   panels = [0, 1].map(() => ({
     dataset: null, loadedAt: null, hlsService: null, videoTexture: null, image: null, mediaDatasetId: null, load: null,
   }))
   app.panelStates = panels
+  // Loads that other tests never settled still count as decoders.
+  app.videoLoads.clear()
   const viewports: Record<string, unknown> = {
     getPrimaryIndex: () => primary,
     getPanelCount: () => panels.length,
@@ -166,21 +185,23 @@ describe('a load that ends after the visitor has moved on', () => {
   })
 })
 
-describe('a load on its way to a globe', () => {
-  beforeEach(() => {
-    // The real one, up to the media.
-    delete app.displayDataset
-    const globes = [inert(), inert()]
-    app.viewports = inert({
-      ...app.viewports,
-      getPrimaryIndex: () => primary,
-      getPanelCount: () => panels.length,
-      getRendererAt: (slot: number) => globes[slot],
-      getAll: () => globes,
-      setPanelLoading: (slot: number, on: boolean) => { if (on) overlays.add(slot); else overlays.delete(slot) },
-    })
-    vi.spyOn(app, 'doStartPlaybackLoop').mockImplementation(() => {})
+/** Load through the real `displayDataset`, up to the media. */
+function loadForReal(): void {
+  delete app.displayDataset
+  const globes = [inert(), inert()]
+  app.viewports = inert({
+    ...app.viewports,
+    getPrimaryIndex: () => primary,
+    getPanelCount: () => panels.length,
+    getRendererAt: (slot: number) => globes[slot],
+    getAll: () => globes,
+    setPanelLoading: (slot: number, on: boolean) => { if (on) overlays.add(slot); else overlays.delete(slot) },
   })
+  vi.spyOn(app, 'doStartPlaybackLoop').mockImplementation(() => {})
+}
+
+describe('a load on its way to a globe', () => {
+  beforeEach(loadForReal)
 
   it('is let go at once when the visitor goes home, on every globe', async () => {
     void app.loadDataset('A')
@@ -320,6 +341,110 @@ describe('"Try again"', () => {
     // Said after the load and just before focus would move.
     await until(() => spoken.mock.calls.some(([m]) => m === 'Loaded dataset: Title A'), 'the announcement')
     expect(document.activeElement).toBe($('elsewhere'))
+  })
+})
+
+describe('a video the browser wants a tap for', () => {
+  let ended: unknown[]
+  let played: ReturnType<typeof vi.spyOn>
+
+  beforeEach(() => {
+    ended = []
+    played = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined)
+    vi.spyOn(HLSService.prototype, 'destroy').mockImplementation(function (this: unknown) {
+      ended.push(this)
+    })
+  })
+
+  async function refused(id = 'A'): Promise<void> {
+    const loading = app.loadDataset(id)
+    load.reject(new VideoWaitError('refused', 'NotAllowedError'))
+    await loading
+  }
+  /** What the retried load was given to take its players from. */
+  const taker = (): (() => HLSService | null) => app.displayDataset.mock.lastCall[5]
+
+  it('asks for the tap, and does not call it an error', async () => {
+    await refused()
+    expect($('error-text').textContent).toBe('Your browser is waiting for you to load this video.')
+    expect($('error-retry').textContent).toBe('Load video')
+    expect($('error-dismiss').getAttribute('aria-label')).toBe('Dismiss')
+    expect($('error-message').classList.contains('asks')).toBe(true)
+  })
+
+  it('goes back to an error when the next load fails as one', async () => {
+    await refused()
+    $('error-retry').click()
+    load.reject(new VideoWaitError('slow'))
+    await until(bannerUp, 'the banner')
+    expect($('error-retry').textContent).toBe('Try again')
+    expect($('error-dismiss').getAttribute('aria-label')).toBe('Dismiss error')
+    expect($('error-message').classList.contains('asks')).toBe(false)
+  })
+
+  it('makes the player inside the click, and ends it if the load never takes it', async () => {
+    await refused()
+    expect(played).not.toHaveBeenCalled()
+    $('error-retry').click()
+    // Before anything is awaited: the browser counts the tap only so long.
+    expect(played).toHaveBeenCalledTimes(1)
+    expect(ended).toHaveLength(0)
+    load.resolve()
+    await until(() => ended.length > 0, 'the unused player ending')
+    expect(taker()()).toBeNull()
+  })
+
+  it('leaves a player the load took to the load', async () => {
+    await refused()
+    const spoken = vi.spyOn(app, 'announce')
+    $('error-retry').click()
+    expect(taker()()).toBeInstanceOf(HLSService)
+    load.resolve()
+    await until(() => spoken.mock.calls.some(([m]) => m === 'Loaded dataset: Title A'), 'the load ending')
+    expect(ended).toHaveLength(0)
+  })
+
+  it('makes a second for a 3D volume\'s own video', async () => {
+    await refused('volume')
+    $('error-retry').click()
+    expect(played).toHaveBeenCalledTimes(2)
+    const [first, second] = [taker()(), taker()()]
+    expect(first).toBeInstanceOf(HLSService)
+    expect(second).toBeInstanceOf(HLSService)
+    expect(second).not.toBe(first)
+  })
+
+  it('gives the video one and the 3D volume the other', async () => {
+    loadForReal()
+    const loading = app.loadDataset('volume')
+    media[0].fail(new VideoWaitError('refused', 'NotAllowedError'))
+    await loading
+    $('error-retry').click()
+    const forVideo = media[1].takePlayer?.()
+    expect(forVideo).toBeInstanceOf(HLSService)
+    media[1].finish(document.createElement('video'))
+    await until(() => atlases.length > 0, 'the 3D volume starting')
+    expect(atlases[0].player).toBeInstanceOf(HLSService)
+    expect(atlases[0].player).not.toBe(forVideo)
+    expect(ended).toHaveLength(0)
+  })
+
+  // A video that stuck, or was slow, may meet a browser that wants a tap.
+  it.each(['stuck', 'slow'] as const)('makes one to try a %s video again too', async (kind) => {
+    const loading = app.loadDataset('A')
+    load.reject(new VideoWaitError(kind))
+    await loading
+    $('error-retry').click()
+    expect(played).toHaveBeenCalledTimes(1)
+    expect(taker()()).toBeInstanceOf(HLSService)
+  })
+
+  it('makes no player to try a picture again', async () => {
+    const loading = app.loadDataset('A')
+    load.reject(new Error('Failed to load image'))
+    await loading
+    $('error-retry').click()
+    expect(played).not.toHaveBeenCalled()
   })
 })
 
