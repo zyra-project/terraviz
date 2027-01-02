@@ -279,7 +279,7 @@ export function mountKiosk(root: HTMLElement): KioskScreen {
     legend.append(caption)
     if (ds.legend.kind === 'image') {
       const img = el('img', 'kiosk-legend-image')
-      img.alt = t('kiosk.legendAlt', { title: ds.title })
+      img.alt = [t('kiosk.legendAlt', { title: ds.title }), ds.legend.description].filter(Boolean).join('. ')
       img.decoding = 'async'
       img.src = ds.legend.url
       legend.append(img)

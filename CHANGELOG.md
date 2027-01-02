@@ -16,6 +16,17 @@ referenced in [`README.md`](README.md).
 
 ---
 
+## Unreleased - Say what a legend picture shows
+
+- The dataset form has a new box, "What the legend says", under the
+  legend image. Screen readers and Orbit use the words, and they travel
+  to other nodes and into the STAC record. Replacing the picture asks
+  for them to be checked.
+- Existing datasets have none until somebody writes them.
+- **Migration `0066_legend_description.sql`** adds one empty column.
+
+---
+
 ## Unreleased - Orbit can say what a dataset's colors mean
 
 For places that ask this node's Orbit (`POST /api/v1/orbit/ask`):

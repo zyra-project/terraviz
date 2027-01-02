@@ -943,7 +943,7 @@ let legendModalOpener: HTMLElement | null = null
  * in rather than read from `document.activeElement`, because a mouse
  * click does not focus a button in Safari or in Firefox on macOS.
  */
-export function openLegendModal(src: string, title: string, opener: HTMLElement): void {
+export function openLegendModal(src: string, title: string, opener: HTMLElement, description?: string): void {
   let overlay = document.getElementById('legend-modal-overlay')
   if (!overlay) {
     overlay = document.createElement('div')
@@ -986,7 +986,8 @@ export function openLegendModal(src: string, title: string, opener: HTMLElement)
   legendModalOpener = opener
   const img = overlay.querySelector('img')!
   img.src = src
-  img.alt = `${title} legend`
+  // The publisher's words, where there are some, say what the picture does.
+  img.alt = description ? `${title} legend. ${description}` : `${title} legend`
   overlay.setAttribute('aria-label', `${title} legend`)
   overlay.classList.remove('hidden')
   // Move focus into the modal
@@ -1202,7 +1203,7 @@ export function displayDatasetInfo(
   // Wire up legend thumbnail to open modal
   const legendThumb = infoBody.querySelector('.info-legend-thumb') as HTMLElement | null
   if (legendThumb && legendLink) {
-    const open = () => openLegendModal(legendLink, dataset.title, legendThumb)
+    const open = () => openLegendModal(legendLink, dataset.title, legendThumb, dataset.legendDescription)
     legendThumb.addEventListener('click', open)
     legendThumb.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' || e.key === ' ') {

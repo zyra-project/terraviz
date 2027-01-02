@@ -685,6 +685,17 @@ describe('displayDatasetInfo', () => {
     expect(document.activeElement).toBe(secondThumb)
   })
 
+  it('reads the publisher’s words for the enlarged legend, when there are some', () => {
+    displayDatasetInfo(makeDataset({ legendLink: '/assets/a.png', legendDescription: 'Red: 5.' }), [], vi.fn())
+    const open = (): string => {
+      ;(document.querySelector('.info-legend-thumb') as HTMLElement).click()
+      return document.querySelector<HTMLImageElement>('#legend-modal-overlay img')!.alt
+    }
+    expect(open()).toBe('Sea Surface Temperature legend. Red: 5.')
+    displayDatasetInfo(makeDataset({ legendLink: '/assets/a.png' }), [], vi.fn())
+    expect(open()).toBe('Sea Surface Temperature legend')
+  })
+
   it('shares one legend modal with the floating legends, each returning focus to its own opener', () => {
     // The floating panel legends (main.ts) open the same overlay. When
     // each module carried its own copy, whichever created the overlay

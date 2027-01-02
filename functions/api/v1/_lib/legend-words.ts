@@ -5,8 +5,9 @@
  * What a dataset's colors mean, in words, so Orbit can say it
  * (`docs/ORBIT_EVERYWHERE_PLAN.md`, step 3).
  *
- * A dataset with a `color_scale` is described from its numbers. One with
- * only a picture of a legend is not described: the model Orbit runs on got
+ * A dataset with a `color_scale` is described from its numbers, and one
+ * with a `legend_description` in its publisher's words. One with only a
+ * picture of a legend is not described: the model Orbit runs on got
  * 4 of 10 such pictures wrong, sure of itself each time, so it is never
  * asked to read one here. Orbit then says that it can't tell, and points
  * to the legend. Nothing here names a dataset, so it works the same on
@@ -16,6 +17,7 @@
 import { buildColorScaleLut, lumaToValue, parseColorScale, readCode } from '../../../../src/types/color-scale'
 import { toDisplayUnits } from '../../../../src/types/unit-scale'
 import type { DatasetRow } from './catalog-store'
+import { exhibitPlainText } from './exhibit-text'
 
 export const LEGEND_TEXT_MAX = 700
 
@@ -149,12 +151,16 @@ export function describeColorScale(raw: string | null | undefined): string | nul
   return text.length <= LEGEND_TEXT_MAX ? text : null
 }
 
-/** What is known about a dataset's colors. `unread` is a legend that is
+/** What is known about a dataset's colors. `written` is a person's
+ *  description of the legend, which may come from any publisher. `unread` is a legend that is
  *  only a picture, or a scale that could not be put into words; `none` is
  *  a dataset without either. */
-export type Legend = { kind: 'text'; text: string } | { kind: 'unread' } | { kind: 'none' }
+export type Legend = { kind: 'text'; text: string } | { kind: 'written'; text: string } | { kind: 'unread' } | { kind: 'none' }
 
-export function legendOf(row: Pick<DatasetRow, 'legend_ref' | 'color_scale'>): Legend {
+export function legendOf(row: Pick<DatasetRow, 'legend_ref' | 'legend_description' | 'color_scale'>): Legend {
+  // The numbers first: they are what draws the colors on the globe.
   const text = describeColorScale(row.color_scale)
-  return text ? { kind: 'text', text } : { kind: row.legend_ref || parseColorScale(row.color_scale) ? 'unread' : 'none' }
+  if (text) return { kind: 'text', text }
+  const written = exhibitPlainText(row.legend_description ?? '', { markdown: true }).trim()
+  return written ? { kind: 'written', text: written } : { kind: row.legend_ref || parseColorScale(row.color_scale) ? 'unread' : 'none' }
 }

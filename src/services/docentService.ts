@@ -219,6 +219,10 @@ async function describeLegendAsync(dataset: Dataset, config: DocentConfig): Prom
     legendCache.legendBase64 = encoded.base64
     legendCache.legendMimeType = encoded.mimeType
 
+    // A person's own words: no model reads the picture, which it often
+    // gets wrong.
+    if (dataset.legendDescription) return
+
     if (!config.enabled || !config.apiUrl) return
 
     // Always use the vision model for the describe call regardless of user's chat model
@@ -272,6 +276,11 @@ async function describeLegendAsync(dataset: Dataset, config: DocentConfig): Prom
  */
 export function initLegendForDataset(dataset: Dataset, config: DocentConfig): void {
   clearLegendCache()
+  if (dataset.legendDescription && dataset.id) {
+    // Quoted, on one line: it is a publisher's text, and may be a peer's.
+    legendCache.legendDescription = `the publisher says: "${dataset.legendDescription.replace(/\s+/g, ' ').replace(/"/g, "'").trim()}"`
+    legendCache.legendDescriptionForDatasetId = dataset.id
+  }
   if (!dataset.legendLink) return
   void describeLegendAsync(dataset, config)
 }

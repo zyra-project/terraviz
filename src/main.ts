@@ -2847,7 +2847,7 @@ class InteractiveSphere {
             bars.appendChild(renderVolumeBar(
               'surface',
               dataset.title,
-              renderLegendImageButton(legendLink, dataset.title, (btn) => openLegendModal(legendLink, dataset.title, btn)),
+              renderLegendImageButton(legendLink, dataset.title, (btn) => openLegendModal(legendLink, dataset.title, btn, dataset.legendDescription)),
             ))
           }
         }
@@ -2883,7 +2883,7 @@ class InteractiveSphere {
       if (showFloating && legendLink && dataset) {
         this.viewports.setPanelLegend(slot, legendLink, {
           title: dataset.title,
-          onClick: (btn) => openLegendModal(legendLink, dataset.title, btn),
+          onClick: (btn) => openLegendModal(legendLink, dataset.title, btn, dataset.legendDescription),
         })
       } else {
         this.viewports.setPanelLegend(slot, null)
