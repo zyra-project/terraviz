@@ -12,10 +12,13 @@
  * browser cannot read an answer to one: a key in a page is a key anyone
  * can copy.
  *
- * Body: `{ question, dataset?, offered?, history?, can?, visitor? }`.
+ * Body: `{ question, dataset?, time?, offered?, history?, can?, visitor? }`.
  *   - `question`: at most 300 characters.
  *   - `dataset`: the id on the globe now. `offered`: the id in the last
  *     `offer`, so "yes" can load it.
+ *   - `time`: the moment that dataset is showing, in UTC, as `2005-08-28`
+ *     or `2005-08-28T12:00:00Z`. Used only with a `dataset`, but
+ *     refused when it is not a date.
  *   - `history`: up to two earlier `{ question, answer }`, oldest first.
  *   - `can`: what this globe can do, from `offer load face north south
  *     earth spin still play pause`. Left out, `offer` and `load`. An act
@@ -64,6 +67,7 @@ import { extractModelText } from '../../_lib/workers-ai-text'
 import { isWorkersAiQuotaError } from '../../_lib/workers-ai-error'
 import { exhibitList } from '../_lib/exhibit-reads'
 import { serializeDataNotice } from '../_lib/dataset-serializer'
+import { legendOf } from '../_lib/legend-words'
 import { searchDatasets } from '../_lib/search-datasets'
 import {
   holdBudget,
@@ -84,6 +88,7 @@ import {
   inCrisis,
   inDanger,
   matchByWords,
+  oneLine,
   parseQuestion,
   replySchema,
   type FoundDataset,
@@ -244,15 +249,16 @@ export const onRequestPost: PagesFunction<CatalogEnv> = async context => {
   } catch {
     return refuse(400, 'invalid_request', 'The request is not valid JSON.')
   }
+  // Before anything that can run out or be wrong with the rest of the
+  // request. Past its limits a website is not looked up, so any page can be
+  // sent this: it is fixed words, costs nothing and says nothing about the
+  // list.
+  if (inCrisis(oneLine((body as { question?: unknown } | null)?.question, MAX_BODY_BYTES))) {
+    return respond(200, { answer: CRISIS, mood: 'solemn', act: null, suggestions: [], fallback: null }, cors)
+  }
   const parsed = parseQuestion(body)
   if (!parsed.ok) return refuse(400, 'invalid_request', parsed.message)
   const ask = parsed.value
-  // Before anything that can run out. Past its limits a website is not
-  // looked up, so any page can be sent this: it is fixed words, costs
-  // nothing and says nothing about the list.
-  if (inCrisis(ask.question)) {
-    return respond(200, { answer: CRISIS, mood: 'solemn', act: null, suggestions: [], fallback: null }, cors)
-  }
   if (!place) return tooMany(who.wait, cors)
   const wait = place.kind === 'key' && ask.visitor ? visitorWait(`${place.id}/${ask.visitor}`) : 0
   if (wait) return tooMany(wait, cors)
@@ -313,8 +319,10 @@ export const onRequestPost: PagesFunction<CatalogEnv> = async context => {
                     startTime: on.row.start_time,
                     endTime: on.row.end_time,
                     notice: serializeDataNotice(on.row)?.text ?? null,
+                    legend: legendOf(on.row),
                   }
                 : null,
+              time: ask.time,
               found: choices,
               can: ask.can,
             }),
@@ -329,7 +337,7 @@ export const onRequestPost: PagesFunction<CatalogEnv> = async context => {
       const usage = ((result as { usage?: unknown })?.usage ?? {}) as { prompt_tokens?: number; completion_tokens?: number }
       const cost = (usage.prompt_tokens ?? NaN) * NEURONS_IN + (usage.completion_tokens ?? NaN) * NEURONS_OUT + NEURONS_SEARCH
       if (cost >= 0) used = cost
-      reply = checkReply(extractModelText(result), ask, choices)
+      reply = checkReply(extractModelText(result), ask, choices, Boolean(on && serializeDataNotice(on.row)))
     } catch (err) {
       if (isWorkersAiQuotaError(err)) {
         why = 'quota_exhausted'

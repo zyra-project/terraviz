@@ -2,8 +2,10 @@
 
 > **Status: draft for review.** Step 1 is built: the answering service
 > and the list of places that may use it. The list starts empty, so
-> nothing changes for anyone until an admin adds a place. Steps 2 to 5
-> are proposals.
+> nothing changes for anyone until an admin adds a place. Step 2 is live:
+> Meteora asks this node. Step 3 is built for scales that come as
+> numbers and for dates; legends that are pictures need a written
+> description first. Steps 4 and 5 are proposals.
 
 Orbit answers questions on this site. It also stands beside a globe in
 Meteora, a walk-through virtual island, with its own copy of the
@@ -34,7 +36,7 @@ instructions, finds the datasets and checks the reply.
 |---|---|---|
 | 1 | `POST /api/v1/orbit/ask`, and "Places that can use Orbit" in the node profile | None: the list is empty |
 | 2 | Meteora's server asks with a key, and keeps its own code for when this is down | Meteora's Orbit gives this node's answers |
-| 3 | Better answers for everyone: stored legend text, dates, values, perhaps a picture | Orbit can say what a color means |
+| 3 | Better answers for everyone: what the colors mean, and the date on the globe | Orbit can say what a color means |
 | 4 | This site's own chat moves to the service | One prompt to keep, and the open chat can close |
 | 5 | A script at a Second Life globe asks with a key | Orbit speaks in-world |
 
@@ -73,10 +75,15 @@ can do and gets back at most one thing to do. In return it must:
 
 - show `answer` as text, never as markup;
 - show a dataset's `notice` with the data, when one comes with it;
+- show its legend, when it has one, since Orbit sends visitors to it;
 - do something useful when `answer` is null, such as show `suggestions`,
   and never leave someone who may be in danger with a blank;
 - say that questions go to an AI service;
 - slow down its own visitors, and send no name, address or account.
+
+A place can also send `time`, the moment its dataset is showing, so
+Orbit can answer "what date is this?". Without it, Orbit says which dates
+the dataset covers.
 
 The reply only ever grows by adding. A place reads a mood it does not
 know as `plain` and an act it does not know as none, so a script that
@@ -110,8 +117,10 @@ question is about, and the node replaces the words of anything it calls
 manners. It can be talked around, and it sometimes turns away a fair
 question. It is kept because, when asked, the model does write the
 off-topic answer and labels it `other` in the same reply, so reading the
-label costs nothing. If step 2 shows it refusing real visitors, remove
-it: nothing above depends on it.
+label costs nothing. In step 2 it refused "What does this dataset show?"
+on a globe with no dataset, so questions about "this" now count as the
+globe. If it still refuses real visitors, remove it: nothing above
+depends on it.
 
 **Someone in trouble comes first.** Someone who says they may hurt themselves gets one fixed answer with a
 crisis line, before any limit, the model or the label can get in the way.
@@ -156,9 +165,62 @@ and Maria's deaths, and the yearly carbon dioxide average. It goes out
 with every question, so it stays short. Changing one is a science
 decision, not an edit. Carbon dioxide needs a new value each spring.
 
+## What the colors mean
+
+A dataset can carry its scale as numbers (`color_scale`), as a picture of
+a legend, or both. On this project's node, 8 of 181 datasets have numbers
+and 85 have a picture.
+
+**The model cannot be trusted to read one.** Asked on 2027-01-02 to
+describe ten legends, `llama-4-scout` got four wrong, sure of itself each
+time:
+
+| Legend | What the model said |
+|---|---|
+| Lightning Detection | A scale it made up, ">100 flashes / km² / yr". The picture says ">20" events a month |
+| Groundwater Storage | Each color with another color's number, and yellow on the wrong side of zero |
+| Earthquake depth | An extra color, so every range after it was off by one |
+| Lightning Flash Rate | Units the picture does not print |
+
+So the model is never asked to read one here:
+
+- A dataset with a `color_scale` is described from its numbers, in the
+  units its color bar shows. The top color is "157 and above", since the
+  video holds no higher value, and clear is "below 10, or no data", so a
+  clear place is never called safe.
+- With only a picture, the model is told that it does not know, and sends
+  the visitor to the legend.
+
+**Proposed next: a description on the dataset.** A publisher would write
+what the legend says beside the legend picture, and Orbit would read it.
+It would travel to other nodes as an optional wire field, and would serve
+as the picture's text for screen readers. In the STAC record it would be
+the `description` of the `legend` asset. A list of descriptions in this
+code was tried first and dropped: nodes hold different datasets, so a list
+by id serves only one of them.
+
+Two things came out of asking the real model. Written as "0.64 to 1.3:
+yellow", it gave yellow the range after it; written color first, all 11
+color questions were right. And it says what it sees on a globe it cannot
+see ("I see California as gold to yellow"). The prompt has an example
+against that. When the question is about a place and named no color,
+`checkReply` also looks for a sentence that gives that place one. If it
+finds one, it keeps only advice, cautions and what the legend says, adds
+that it can't see the globe's colors, and points to official warnings when
+the subject is a hazard and to the dataset's notice when it has one. It
+reads English only and knows a place by its capital letter, so a made-up color can still get through ("what color
+is texas"), and so can a made-up value with no color in it ("warmest in
+the Pacific, about 90 degrees").
+
+**Left out on purpose:** sending the model a picture of the globe, since
+it misreads far simpler ones, and reading values at a place, which 8
+datasets could support and which needs the place to say where the visitor
+is pointing. This site's own chat still has the model read the legend on
+each load, with the same model, until step 4.
+
 ## What it costs
 
-A question costs about 45 neurons, measured. Cloudflare's free plan
+A question costs about 45 neurons, measured, and a legend adds about 3. Cloudflare's free plan
 gives an account 10,000 a day, which the site's own Orbit, search and
 every listed place share. Limits are kept in neurons because that is
 what runs out. The card shows the total of all limits next to the
