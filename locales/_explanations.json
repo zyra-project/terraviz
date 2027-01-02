@@ -612,5 +612,9 @@
   "publisher.orbitPlaces.key.heading": "Heading over a secret key shown once. {name} is the place's name.",
   "publisher.orbitPlaces.keyHint": "{hint} is the last four characters of a secret key.",
   "publisher.orbitPlaces.kind.legend": "Heading over two choices for how an outside place connects to Orbit.",
-  "publisher.orbitPlaces.save.aria": "Spoken label of the Save button in the row of the place called {name}."
+  "publisher.orbitPlaces.save.aria": "Spoken label of the Save button in the row of the place called {name}.",
+  "chat.orbit.offer": "Orbit, the chat guide, says this above a button that loads the dataset. {title} is the dataset's title.",
+  "chat.orbit.reading.onePoint": "Orbit was asked for the average over a place it only knows as a point on the map. {place} is that place's name, in English or the visitor's language. \"Value\" is a measurement such as smoke or temperature.",
+  "chat.orbit.reading.none": "Shown when the visitor asks for a measurement somewhere the dataset on the globe does not cover. \"Value\" is a measurement such as smoke or temperature.",
+  "chat.orbit.reading.unknownArea": "Orbit was asked for the highest or lowest value within a place whose borders it does not have. {place} is that place's name."
 }

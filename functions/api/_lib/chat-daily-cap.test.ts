@@ -3,7 +3,7 @@
 
 import { describe, expect, it, vi } from 'vitest'
 import { asD1, seedFixtures } from '../v1/_lib/test-helpers'
-import { bucketFor, chargeDay, dailyCap, DEFAULT_DAILY_CAP, estimateNeurons } from './chat-daily-cap'
+import { bucketFor, chargeDay, dailyCap, DEFAULT_DAILY_CAP, refundDay } from './chat-daily-cap'
 
 const MONDAY = new Date('2027-01-04T10:00:00Z')
 const TUESDAY = new Date('2027-01-05T00:00:01Z')
@@ -74,12 +74,26 @@ describe('the numbers', () => {
     for (const raw of [undefined, '', 'off', '-1', '1.5', '5,000']) expect(dailyCap({ ORBIT_ADDRESS_DAILY_NEURONS: raw })).toBe(DEFAULT_DAILY_CAP)
     expect(dailyCap({ ORBIT_ADDRESS_DAILY_NEURONS: ' 20000 ' })).toBe(20_000)
   })
+})
 
-  it('charges each model its own rate, and one it does not know the dearest', () => {
-    const scout = '@cf/meta/llama-4-scout-17b-16e-instruct'
-    expect(estimateNeurons(scout, 30_000, 0, 512)).toBe(224)
-    expect(estimateNeurons(scout, 0, 2, 0)).toBe(100)
-    expect(estimateNeurons('@cf/meta/llama-3.3-70b-instruct-fp8-fast', 0, 0, 512)).toBe(105)
-    expect(estimateNeurons('constructor', 0, 0, 512)).toBe(105)
+describe('refundDay', () => {
+  const spent = (sqlite: ReturnType<typeof setup>['sqlite']): unknown => (sqlite.prepare('SELECT neurons FROM chat_daily_usage').get() as { neurons: number } | undefined)?.neurons
+
+  it('hands back what an answer did not use, and never more than was charged', async () => {
+    const { env, sqlite } = setup()
+    await chargeDay(env, IP, 300, MONDAY)
+    await refundDay(env, IP, 229.7, MONDAY)
+    expect(spent(sqlite)).toBe(71)
+    await refundDay(env, IP, -50, MONDAY)
+    expect(spent(sqlite)).toBe(71)
+    await refundDay(env, IP, 1000, MONDAY)
+    expect(spent(sqlite)).toBe(0)
+  })
+
+  it('hands nothing to the next day', async () => {
+    const { env, sqlite } = setup()
+    await chargeDay(env, IP, 300, TUESDAY)
+    await refundDay(env, IP, 229, MONDAY)
+    expect(spent(sqlite)).toBe(300)
   })
 })

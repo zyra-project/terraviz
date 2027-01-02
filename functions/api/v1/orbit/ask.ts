@@ -7,8 +7,9 @@
  *
  * **Who may ask.** With `Authorization: Bearer <key>`, a server or a
  * script whose key is on the list. Without it, a page whose `Origin` is
- * on the list. Nobody else, this site's own pages included: its chat
- * has its own path until it moves here. A key gets no CORS headers, so a
+ * on the list. This site's own pages are not on the list and need not be:
+ * its chat asks here too, counted by address (`_lib/chat-daily-cap.ts`)
+ * in place of a place's day. Nobody else. A key gets no CORS headers, so a
  * browser cannot read an answer to one: a key in a page is a key anyone
  * can copy.
  *
@@ -21,7 +22,7 @@
  *     refused when it is not a date.
  *   - `history`: up to two earlier `{ question, answer }`, oldest first.
  *   - `can`: what this globe can do, from `offer load face north south
- *     earth spin still play pause`. Left out, `offer` and `load`. An act
+ *     earth spin still play pause place time labels unlabel event measure`. Left out, `offer` and `load`. An act
  *     not in it is never returned, and a name this node does not know is
  *     ignored.
  *   - `visitor`: from a place with a key, a random tag it makes up for
@@ -29,13 +30,23 @@
  *     cannot use up the place's day. Never a name, an address or an
  *     account id. It is counted in memory and never stored.
  *
- * 200 `{ answer, mood, act, suggestions, fallback }`:
+ * This site's own chat may also send `language`, `level`, `view` and
+ * `volume` (`_lib/orbit-own.ts`), asks longer questions and gets
+ * longer answers. From anyone else those fields are ignored.
+ *
+ * 200 `{ answer, mood, act, suggestions, fallback, fixed }`:
  *   - `answer`: a few sentences of plain text, to be shown as text and
  *     never as markup, or null when `fallback` is set.
  *   - `mood`: `plain happy excited surprised solemn unsure yes no`.
  *   - `act`: null, or the one thing to do: `{ type, dataset: { id,
  *     title } }` for `load` and `offer`, `{ type: 'face', latitude,
- *     longitude }`, or `{ type }`. A dataset is always in this node's
+ *     longitude }`, or `{ type }`. Only for a place that lists them:
+ *     `{ type: 'place', name, latitude, longitude }`, `{ type: 'time',
+ *     time }`, `{ type: 'event', event: { id, title } }` (from this node's
+ *     `/api/v1/events`), `{ type: 'measure', how, name, latitude,
+ *     longitude }`, where `how` is `highest lowest average here` and an
+ *     empty `name` means the whole dataset: the place takes the reading and
+ *     shows it. An `offer` has a `time` when they asked for a date. A dataset is always in this node's
  *     public catalog and one a globe may show. If it carries an operator's
  *     data notice, `dataset.notice` is `{ label, text }` and the place
  *     must show it with the data.
@@ -43,7 +54,12 @@
  *     place's; each answer under way sets 300 neurons aside, so near the
  *     limit it can clear again within seconds), `quota_exhausted` (the node's AI allowance) or
  *     `unavailable`. `suggestions` then holds up to two `{ id, title,
- *     notice? }` found by matching words, without the AI.
+ *     notice? }` found by matching words, without the AI. Beside an answer
+ *     it is empty, except for this site's own chat, which gets up to two
+ *     others that fit.
+ *   - `fixed`: null, or which of the node's own English sentences `answer`
+ *     is, so a place can show it in another language: `crisis danger
+ *     off_topic missed offer reading`.
  *
  * The whole reply is under 16,384 bytes, the most a Second Life script can
  * take. Changes to it only add: a place treats a `mood` it does not know
@@ -65,6 +81,11 @@ import { makeRateLimiter } from '../../_lib/client-rate-key'
 import { readBounded } from '../../_lib/read-bounded'
 import { extractModelText } from '../../_lib/workers-ai-text'
 import { isWorkersAiQuotaError } from '../../_lib/workers-ai-error'
+import { chargeDay, refundDay } from '../../_lib/chat-daily-cap'
+import { isOwnPage } from '../../_lib/own-page'
+import { getEffectiveFeatures } from '../_lib/node-settings-store'
+import { listPublicEvents } from '../_lib/events-store'
+import { listFeaturedDatasets } from '../_lib/featured-datasets'
 import { exhibitList } from '../_lib/exhibit-reads'
 import { serializeDataNotice } from '../_lib/dataset-serializer'
 import { legendOf } from '../_lib/legend-words'
@@ -91,7 +112,9 @@ import {
   oneLine,
   parseQuestion,
   replySchema,
+  type FixedAnswer,
   type FoundDataset,
+  type FoundEvent,
   type OrbitQuestion,
   type OrbitReply,
 } from '../_lib/orbit-ask'
@@ -105,9 +128,18 @@ const NEURONS_IN = 0.024546
 const NEURONS_OUT = 0.077273
 const NEURONS_SEARCH = 0.1
 const MAX_TOKENS = 260
+/** This site's chat gives longer answers (`orbit-own.ts`). */
+const OWN_MAX_TOKENS = 450
+/** Extras only this site's chat is offered: news, tours and featured
+ *  datasets, which the search does not find. */
+const EVENTS_MAX = 8
+const TOURS_MAX = 5
+const FEATURED_MAX = 2
 /** The longest body a question with two earlier turns needs, in a script
  *  that takes three bytes a character. */
 export const MAX_BODY_BYTES = 12_000
+/** The same for this site's chat, whose turns are longer. */
+const OWN_MAX_BODY_BYTES = 24_000
 
 /**
  * How fast one visitor may ask: a listed page's by address, a keyed
@@ -135,6 +167,9 @@ const tooMany = (retryAfter: number, cors: Record<string, string>): Response => 
   res.headers.set('Retry-After', String(retryAfter))
   return res
 }
+
+/** A listed place, or this site's own chat, which is on no list. */
+type Asker = AskingPlace | (Omit<AskingPlace, 'kind'> & { kind: 'own' })
 
 type Entry = Awaited<ReturnType<typeof exhibitList>>[number]
 interface SentDataset {
@@ -165,6 +200,22 @@ function sent(entry: Entry): SentDataset {
   }
 }
 
+/** The news an admin approved, or none while the node has events off. A
+ *  failed read costs the news and not the answer. */
+async function approvedEvents(env: CatalogEnv, db: D1Database): Promise<FoundEvent[]> {
+  try {
+    if (!(await getEffectiveFeatures(env)).events) return []
+    return (await listPublicEvents(db, { limit: EVENTS_MAX })).map(e => ({
+      id: e.id,
+      title: e.title,
+      source: e.source.name,
+      day: (e.occurredStart ?? e.source.publishedAt ?? '').slice(0, 10),
+    }))
+  } catch {
+    return []
+  }
+}
+
 /** The search text. "Show me that" only makes sense with the question
  *  before it, so a short one takes that along. */
 function searchText(ask: OrbitQuestion): string {
@@ -178,7 +229,7 @@ function searchText(ask: OrbitQuestion): string {
 async function identify(
   request: Request,
   db: D1Database,
-): Promise<{ wait: 0; place: AskingPlace; cors: Record<string, string> } | { wait: number; place: null; cors: Record<string, string> } | Response> {
+): Promise<{ wait: 0; place: Asker; cors: Record<string, string> } | { wait: number; place: null; cors: Record<string, string> } | Response> {
   const auth = request.headers.get('Authorization')
   const origin = request.headers.get('Origin')
   const ip = request.headers.get('CF-Connecting-IP') ?? 'anon'
@@ -191,6 +242,7 @@ async function identify(
     // request. It says nothing about the list.
     return { wait, place: null, cors: origin ? corsFor(origin) : {} }
   }
+  if (auth === null && isOwnPage(origin, request.url)) return { wait: 0, place: { id: '', name: '', kind: 'own', enabled: true }, cors: {} }
   let place: AskingPlace | null
   try {
     place = auth !== null
@@ -241,7 +293,7 @@ export const onRequestPost: PagesFunction<CatalogEnv> = async context => {
   if (!/^application\/json\b/i.test(request.headers.get('Content-Type') ?? '')) {
     return refuse(415, 'invalid_request', 'Send the question as application/json.')
   }
-  const bytes = await readBounded(request.body, MAX_BODY_BYTES)
+  const bytes = await readBounded(request.body, place?.kind === 'own' ? OWN_MAX_BODY_BYTES : MAX_BODY_BYTES)
   if (!bytes) return refuse(413, 'invalid_request', 'The request is too long.')
   let body: unknown
   try {
@@ -254,9 +306,10 @@ export const onRequestPost: PagesFunction<CatalogEnv> = async context => {
   // sent this: it is fixed words, costs nothing and says nothing about the
   // list.
   if (inCrisis(oneLine((body as { question?: unknown } | null)?.question, MAX_BODY_BYTES))) {
-    return respond(200, { answer: CRISIS, mood: 'solemn', act: null, suggestions: [], fallback: null }, cors)
+    return respond(200, { answer: CRISIS, mood: 'solemn', act: null, suggestions: [], fallback: null, fixed: 'crisis' }, cors)
   }
-  const parsed = parseQuestion(body)
+  const own = place?.kind === 'own'
+  const parsed = parseQuestion(body, own)
   if (!parsed.ok) return refuse(400, 'invalid_request', parsed.message)
   const ask = parsed.value
   if (!place) return tooMany(who.wait, cors)
@@ -265,9 +318,11 @@ export const onRequestPost: PagesFunction<CatalogEnv> = async context => {
 
   const list = await exhibitList(db).catch((): Entry[] => [])
   const byId = new Map(list.map(entry => [entry.row.id, entry]))
-  /** The ones a globe may show, in order, without the one already on it. */
+  const address = request.headers.get('CF-Connecting-IP') ?? 'anon'
+  /** The ones a globe may show, in order, without the one already on it.
+   *  This site shows every public one, tours and noticed ones included. */
   const showable = (ids: string[], max: number): Entry[] =>
-    [...new Set(ids)].flatMap(id => byId.get(id) ?? []).filter(e => e.showable && e.row.id !== ask.dataset).slice(0, max)
+    [...new Set(ids)].flatMap(id => byId.get(id) ?? []).filter(e => (own || e.showable) && e.row.id !== ask.dataset).slice(0, max)
 
   const byWords = (max: number): Entry[] =>
     showable(matchByWords(searchText(ask), list.map(e => ({ id: e.row.id, title: e.row.title, tags: e.tags }))).map(d => d.id), max)
@@ -275,17 +330,19 @@ export const onRequestPost: PagesFunction<CatalogEnv> = async context => {
   let found: Entry[] = []
   const fallback = (why: 'daily_limit' | 'quota_exhausted' | 'unavailable'): Response => {
     // Never a blank and a dataset for somebody who may be in danger.
-    if (inDanger(ask.question)) return respond(200, { answer: DANGER, mood: 'solemn', act: null, suggestions: [], fallback: null }, cors)
+    if (inDanger(ask.question)) return respond(200, { answer: DANGER, mood: 'solemn', act: null, suggestions: [], fallback: null, fixed: 'danger' }, cors)
     const matches = found.length > 0 ? found : byWords(2)
     return respond(200, { answer: null, mood: 'plain', act: null, suggestions: matches.slice(0, 2).map(sent), fallback: why }, cors)
   }
 
   const ai = env.AI
   if (!ai) return fallback('unavailable')
-  const today = utcDay()
+  const now = new Date()
+  const today = utcDay(now.getTime())
   try {
     // First, because the search spends a little of it too.
-    if (!(await holdBudget(db, place.id, today))) return fallback('daily_limit')
+    // This site's visitors are counted by address, not as one place.
+    if (!(await (own ? chargeDay(env, address, ORBIT_ASK_HOLD, now) : holdBudget(db, place.id, today)))) return fallback('daily_limit')
   } catch (err) {
     console.error('[orbit/ask] the daily count failed:', err instanceof Error ? err.message : 'UnknownError')
     return fallback('unavailable')
@@ -295,6 +352,7 @@ export const onRequestPost: PagesFunction<CatalogEnv> = async context => {
   // unmeasured answer may have cost that much.
   let used = ORBIT_ASK_HOLD
   let why: 'quota_exhausted' | 'unavailable' = 'unavailable'
+  let events: FoundEvent[] = []
   const work = async (): Promise<OrbitReply | null> => {
     let reply: OrbitReply | null = null
     try {
@@ -303,7 +361,12 @@ export const onRequestPost: PagesFunction<CatalogEnv> = async context => {
       const hits = await searchDatasets(env, { query: searchText(ask), limit: 8, filters: { peer_id: 'local' } }).catch(() => ({ datasets: [] }))
       const searched = showable(hits.datasets.map(h => h.id), FOUND_MAX)
       found = showable([ask.offered, ...(searched.length > 0 ? searched : byWords(FOUND_MAX)).map(e => e.row.id)], FOUND_MAX)
-      const choices: FoundDataset[] = found.map(e => ({ id: e.row.id, title: e.row.title, about: e.row.abstract ?? '' }))
+      if (own) {
+        const featured = await listFeaturedDatasets(db, { limit: FEATURED_MAX }).catch(() => [])
+        found = showable([...found.map(e => e.row.id), ...featured.map(f => f.dataset_id), ...list.filter(e => e.kind === 'tour').slice(0, TOURS_MAX).map(e => e.row.id)], FOUND_MAX + FEATURED_MAX + TOURS_MAX)
+      }
+      if (ask.can.includes('event')) events = await approvedEvents(env, db)
+      const choices: FoundDataset[] = found.map(e => ({ id: e.row.id, title: e.row.title, about: `${e.kind === 'tour' ? 'A guided tour. ' : ''}${e.row.abstract ?? ''}` }))
       const on = byId.get(ask.dataset)
       const result = await (ai as unknown as { run(model: string, inputs: Record<string, unknown>): Promise<unknown> }).run(MODEL, {
         messages: [
@@ -325,19 +388,21 @@ export const onRequestPost: PagesFunction<CatalogEnv> = async context => {
               time: ask.time,
               found: choices,
               can: ask.can,
+              events,
+              own: ask.own,
             }),
           },
           ...historyMessages(ask, choices),
           { role: 'user', content: ask.question },
         ],
-        response_format: { type: 'json_schema', json_schema: replySchema(choices, ask.can) },
-        max_tokens: MAX_TOKENS,
+        response_format: { type: 'json_schema', json_schema: replySchema(choices, ask.can, events, own) },
+        max_tokens: own ? OWN_MAX_TOKENS : MAX_TOKENS,
         temperature: 0.3,
       })
       const usage = ((result as { usage?: unknown })?.usage ?? {}) as { prompt_tokens?: number; completion_tokens?: number }
       const cost = (usage.prompt_tokens ?? NaN) * NEURONS_IN + (usage.completion_tokens ?? NaN) * NEURONS_OUT + NEURONS_SEARCH
       if (cost >= 0) used = cost
-      reply = checkReply(extractModelText(result), ask, choices, Boolean(on && serializeDataNotice(on.row)))
+      reply = checkReply(extractModelText(result), ask, choices, Boolean(on && serializeDataNotice(on.row)), events)
     } catch (err) {
       if (isWorkersAiQuotaError(err)) {
         why = 'quota_exhausted'
@@ -348,7 +413,7 @@ export const onRequestPost: PagesFunction<CatalogEnv> = async context => {
       }
     }
     // If this fails the hold stays spent, which errs toward stopping.
-    await settleBudget(db, place.id, today, used).catch(() => {})
+    await (own ? refundDay(env, address, ORBIT_ASK_HOLD - used, now) : settleBudget(db, place.id, today, used)).catch(() => {})
     return reply
   }
   // A visitor who closes the page ends the request, and with it a hold
@@ -358,6 +423,7 @@ export const onRequestPost: PagesFunction<CatalogEnv> = async context => {
   const reply = await working
   if (!reply) return fallback(why)
 
-  const act = reply.act && 'dataset' in reply.act ? { type: reply.act.type, dataset: sent(byId.get(reply.act.dataset.id)!) } : reply.act
-  return respond(200, { answer: reply.answer, mood: reply.mood, act, suggestions: [], fallback: null }, cors)
+  const act = reply.act && 'dataset' in reply.act ? { ...reply.act, dataset: sent(byId.get(reply.act.dataset.id)!) } : reply.act
+  const fixed: FixedAnswer | null = reply.fixed
+  return respond(200, { answer: reply.answer, mood: reply.mood, act, suggestions: reply.more.map(id => sent(byId.get(id)!)), fallback: null, fixed }, cors)
 }

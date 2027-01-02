@@ -2,13 +2,13 @@
 // Copyright 2026 The Zyra Project
 
 /**
- * A daily cap on what one address can spend through Orbit's chat
- * (`/api/chat/completions`), in neurons, the unit Workers AI bills.
+ * A daily cap on what one address can spend through this site's own Orbit
+ * chat (`/api/v1/orbit/ask`), in neurons, the unit Workers AI bills. Every
+ * other place has a limit of its own (`v1/_lib/orbit-places-store.ts`).
  *
- * The chat runs the instructions its caller sends, and the per-minute
- * limit is counted in memory on each isolate, so one script could use up
- * the node's whole day. This caps the damage. It does not close the gap:
- * a caller with many addresses gets a cap for each.
+ * The per-minute limit is counted in memory on each isolate, so without
+ * this one script could use up the node's whole day. A caller with many
+ * addresses still gets a cap for each.
  *
  * **No address is stored.** A caller is counted in one of 4,096 buckets,
  * drawn from a hash of the day and the address, so about a million IPv4
@@ -20,11 +20,9 @@
  * the hash, so a caller cannot work out which address shares a chosen
  * visitor's bucket and fill it.
  *
- * **An estimate, charged before the model runs.** A streamed reply's real
- * cost is known only after it ends, and a caller who hangs up would skip
- * a charge made then. It is a usual cost, not a ceiling: text chosen to
- * make more tokens per byte is undercharged, up to about four times on
- * the input.
+ * **Charged before the model runs**, at more than an answer can cost, and
+ * the rest handed back after ({@link refundDay}). An isolate that dies in
+ * between leaves the charge standing.
  *
  * **Fails open.** With no database, no 0065 or a failed write, the chat
  * answers as it did before there was a cap.
@@ -34,25 +32,8 @@ import { clientRateKey } from './client-rate-key'
 
 const BUCKETS = 4096
 
-/** About 11 to 23 questions (a first request is about 215, and a question
- *  that uses a tool about 450), and half of the free plan's 10,000 a day. */
+/** About 50 to 90 questions, and half of the free plan's 10,000 a day. */
 export const DEFAULT_DAILY_CAP = 5_000
-
-// Neurons per token, in and out, from
-// developers.cloudflare.com/workers-ai/platform/pricing (read 2027-01-02).
-// The caller picks the model, so each is charged at its own rate; one not
-// listed, as the 70B models are not, is charged at theirs, the dearest the
-// chat offers.
-const DEAREST = { in: 0.026668, out: 0.204805 }
-const RATES: Record<string, { in: number; out: number }> = {
-  '@cf/meta/llama-4-scout-17b-16e-instruct': { in: 0.024545, out: 0.077273 },
-  '@cf/meta/llama-3.1-8b-instruct': { in: 0.025608, out: 0.075147 },
-  '@cf/meta/llama-3.2-3b-instruct': { in: 0.004625, out: 0.030475 },
-  '@cf/meta/llama-3.2-11b-vision-instruct': { in: 0.00441, out: 0.061493 },
-}
-const BYTES_PER_TOKEN = 4
-/** A rough figure on the high side. */
-const NEURONS_PER_IMAGE = 50
 
 export interface ChatCapEnv {
   CATALOG_DB?: D1Database
@@ -66,12 +47,6 @@ export interface ChatCapEnv {
 export function dailyCap(env: ChatCapEnv): number {
   const raw = env.ORBIT_ADDRESS_DAILY_NEURONS?.trim() ?? ''
   return /^\d{1,9}$/.test(raw) ? Number(raw) : DEFAULT_DAILY_CAP
-}
-
-/** About what a request costs. `textBytes` leaves images out. */
-export function estimateNeurons(model: string, textBytes: number, images: number, maxTokens: number): number {
-  const rate = Object.hasOwn(RATES, model) ? RATES[model] : DEAREST
-  return Math.ceil((textBytes / BYTES_PER_TOKEN) * rate.in + images * NEURONS_PER_IMAGE + maxTokens * rate.out)
 }
 
 /** The bucket an address is counted in on a day. */
@@ -109,4 +84,17 @@ export async function chargeDay(env: ChatCapEnv, address: string, neurons: numbe
     console.warn('[chat] the daily cap could not be counted:', err instanceof Error ? err.message : 'UnknownError')
     return true
   }
+}
+
+/** Hand back what a charge turned out not to need. A failure leaves the
+ *  charge standing, which errs toward stopping. `now` is the charge's own
+ *  time, so an answer that ends after midnight is not handed to the new
+ *  day. */
+export async function refundDay(env: ChatCapEnv, address: string, neurons: number, now: Date): Promise<void> {
+  const db = env.CATALOG_DB
+  const back = Math.floor(neurons)
+  if (dailyCap(env) === 0 || !db || back <= 0) return
+  const day = now.toISOString().slice(0, 10)
+  const bucket = await bucketFor(address, day, env.PREVIEW_SIGNING_KEY)
+  await db.prepare('UPDATE chat_daily_usage SET neurons = MAX(0, neurons - ?) WHERE day = ? AND bucket = ?').bind(back, day, bucket).run()
 }

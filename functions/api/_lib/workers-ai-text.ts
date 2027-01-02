@@ -3,7 +3,7 @@
 
 /**
  * Workers AI reply-envelope extraction, shared by every server-side
- * consumer of `env.AI.run()` (the Orbit chat proxy, current-events
+ * consumer of `env.AI.run()` (Orbit's answers, current-events
  * enrichment, event-tour caption generation).
  *
  * Workers AI is not uniform across model generations: classic models
@@ -33,35 +33,5 @@ export function extractModelText(raw: unknown): string | null {
     if (typeof content === 'string') return content || null
   }
   if (typeof r.output_text === 'string') return r.output_text || null
-  return null
-}
-
-/** A tool call in either shape Workers AI has been observed to emit:
- *  llama-4-scout wraps `{ id, type, function: { name, arguments } }`,
- *  llama-3.3-70b emits bare `{ name, arguments }`. */
-export interface WorkersAiToolCall {
-  id?: string
-  type?: string
-  function?: { name: string; arguments: unknown }
-  name?: string
-  arguments?: Record<string, unknown> | string
-}
-
-/** Pull the tool calls out of the envelope: top-level `tool_calls`
- *  (the classic Workers AI shape) or nested under
- *  `choices[0].message.tool_calls` (the OpenAI-compatible shape).
- *  Returns null when the reply carries none. */
-export function extractModelToolCalls(raw: unknown): WorkersAiToolCall[] | null {
-  if (!raw || typeof raw !== 'object') return null
-  const r = raw as Record<string, unknown>
-  if (Array.isArray(r.tool_calls)) return r.tool_calls as WorkersAiToolCall[]
-  const choices = r.choices
-  if (Array.isArray(choices) && choices[0] && typeof choices[0] === 'object') {
-    const msg = (choices[0] as Record<string, unknown>).message
-    if (msg && typeof msg === 'object') {
-      const toolCalls = (msg as Record<string, unknown>).tool_calls
-      if (Array.isArray(toolCalls)) return toolCalls as WorkersAiToolCall[]
-    }
-  }
   return null
 }

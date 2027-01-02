@@ -14,6 +14,7 @@ import type { Dataset } from '../types'
 import { escapeHtml, escapeAttr, httpUrlOrNull } from './domUtils'
 import { onOrbitWithdrawn } from '../services/orbitAvailability'
 import { createMessageId } from '../services/docentEngine'
+import { BUILT_IN_QUESTION_MAX, isBuiltInAi, modelInUse } from '../services/orbitService'
 import { processMessage, loadConfig, loadConfigWithKey, saveConfig, testConnection, getDefaultConfig, isLocalDev, IS_TAURI, captureViewContext } from '../services/docentService'
 import {
   getDegradedReason,
@@ -952,6 +953,7 @@ function wireEvents(): void {
     // Restore persisted state
     const cfg = loadConfig()
     setVisionUI(cfg.visionEnabled)
+    syncForBuiltInAi(cfg.apiUrl)
     visionBtn.addEventListener('click', () => {
       const config = loadConfig()
       config.visionEnabled = !config.visionEnabled
@@ -967,6 +969,7 @@ function wireEvents(): void {
   // Re-fetch model list when the URL field loses focus with a changed value
   let lastFetchedUrl = ''
   const urlInput = document.getElementById('chat-settings-url') as HTMLInputElement | null
+  urlInput?.addEventListener('input', () => syncForBuiltInAi(urlInput.value.trim(), true))
   urlInput?.addEventListener('blur', () => {
     const url = urlInput.value.trim()
     if (url && url !== lastFetchedUrl) {
@@ -982,6 +985,26 @@ function isValidReadingLevel(value: string | undefined): value is ReadingLevel {
 }
 
 // --- Vision UI helpers ---
+
+/**
+ * Hide what the built-in AI has no use for: it never gets a picture, and
+ * it picks its own model. `formOnly` while an address is being typed,
+ * since the chat itself changes only once that is saved.
+ */
+function syncForBuiltInAi(apiUrl: string, formOnly = false): void {
+  // An empty field saves the default address.
+  const builtIn = isBuiltInAi(apiUrl || getDefaultConfig().apiUrl)
+  for (const id of ['chat-settings-model', 'chat-settings-vision']) {
+    document.getElementById(id)?.closest('.chat-settings-row')?.classList.toggle('hidden', builtIn)
+  }
+  if (formOnly) return
+  for (const id of ['chat-vision-toggle', 'chat-vision-hint']) {
+    document.getElementById(id)?.classList.toggle('hidden', builtIn)
+  }
+  const input = document.getElementById('chat-input') as HTMLTextAreaElement | null
+  if (builtIn) input?.setAttribute('maxlength', String(BUILT_IN_QUESTION_MAX))
+  else input?.removeAttribute('maxlength')
+}
 
 /** Sync all vision-related UI elements with the given state. */
 function setVisionUI(enabled: boolean): void {
@@ -1815,6 +1838,7 @@ async function populateSettings(): Promise<void> {
   if (enabledInput) enabledInput.checked = config.enabled
   if (visionInput) visionInput.checked = config.visionEnabled
   if (debugInput) debugInput.checked = config.debugPrompt ?? false
+  syncForBuiltInAi(config.apiUrl, true)
   const autospeakInput = document.getElementById('chat-settings-voice-autospeak') as HTMLInputElement | null
   if (autospeakInput) autospeakInput.checked = config.voiceAutoSpeak ?? false
   populateVoiceOptions()
@@ -1964,6 +1988,7 @@ function handleSettingsSave(): void {
   setLogLevel(config.debugPrompt ? 'debug' : null)
   // Keep vision toggle button + hint banner in sync with settings checkbox
   setVisionUI(config.visionEnabled)
+  syncForBuiltInAi(config.apiUrl)
   // Provider change can flip which engine resolves for the locale —
   // refresh mic visibility + the voice picker.
   updateMicVisibility()
@@ -2068,7 +2093,7 @@ async function handleSend(): Promise<void> {
     event_type: 'orbit_interaction',
     interaction: 'message_sent',
     subtype: 'user_text',
-    model: cfgForEvent.model ?? 'unknown',
+    model: modelInUse(cfgForEvent),
     duration_ms: 0,
     input_tokens: 0,
     output_tokens: 0,
@@ -2106,7 +2131,7 @@ async function handleSend(): Promise<void> {
   try {
     // Capture globe screenshot + overlay context only when vision mode and LLM are both active
     const config = await loadConfigWithKey()
-    const shouldCaptureVision = config.visionEnabled && config.enabled && !!config.apiUrl
+    const shouldCaptureVision = config.visionEnabled && config.enabled && !!config.apiUrl && !isBuiltInAi(config.apiUrl)
     const screenshot = shouldCaptureVision ? await captureGlobeScreenshot() : null
     const viewContext = shouldCaptureVision ? captureViewContext() : undefined
 
@@ -2361,7 +2386,7 @@ async function handleSend(): Promise<void> {
     event_type: 'orbit_interaction',
     interaction: 'response_complete',
     subtype: streamFinishReason,
-    model: cfgForStreamEnd.model ?? 'unknown',
+    model: modelInUse(cfgForStreamEnd),
     duration_ms: streamDurationMs,
     input_tokens: 0,
     output_tokens: 0,
@@ -2370,7 +2395,7 @@ async function handleSend(): Promise<void> {
     event_type: 'orbit_turn',
     turn_role: 'assistant',
     reading_level: cfgForStreamEnd.readingLevel ?? 'normal',
-    model: cfgForStreamEnd.model ?? 'unknown',
+    model: modelInUse(cfgForStreamEnd),
     finish_reason: streamFinishReason,
     turn_index: turnIndex,
     duration_ms: streamDurationMs,
@@ -2777,7 +2802,7 @@ function wireActionButtons(container: Element): void {
           event_type: 'orbit_interaction',
           interaction: 'action_executed',
           subtype: 'load_dataset',
-          model: cfgForLoad.model ?? 'unknown',
+          model: modelInUse(cfgForLoad),
           duration_ms: 0,
           input_tokens: 0,
           output_tokens: 0,

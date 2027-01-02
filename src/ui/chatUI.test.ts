@@ -2978,3 +2978,38 @@ describe('data notice lines under replies (Phase 3)', () => {
     expect(document.activeElement).toBe(again)
   })
 })
+
+describe('the built-in AI', () => {
+  // The real form: each field in the row that hides with it.
+  function withRows(): void {
+    setupDOM()
+    for (const id of ['chat-settings-model', 'chat-settings-vision']) {
+      const row = document.createElement('div')
+      row.className = 'chat-settings-row'
+      const field = document.getElementById(id)!
+      field.replaceWith(row)
+      row.append(field)
+    }
+  }
+  const gone = (id: string): boolean => {
+    const el = document.getElementById(id)!
+    return (el.closest('.chat-settings-row') ?? el).classList.contains('hidden')
+  }
+
+  it('has no camera or model picker, and another AI has both', () => {
+    withRows()
+    initChatUI(makeCallbacks())
+    expect(['chat-vision-toggle', 'chat-vision-hint', 'chat-settings-model', 'chat-settings-vision'].map(gone)).toEqual([true, true, true, true])
+    expect(document.getElementById('chat-input')!.getAttribute('maxlength')).toBe('800')
+
+    const url = document.getElementById('chat-settings-url') as HTMLInputElement
+    url.value = 'http://localhost:11434/v1'
+    url.dispatchEvent(new Event('input'))
+    // The form follows what is typed; the chat waits for Save.
+    expect(['chat-settings-model', 'chat-settings-vision'].map(gone)).toEqual([false, false])
+    expect(gone('chat-vision-toggle')).toBe(true)
+    document.getElementById('chat-settings-save')!.click()
+    expect(gone('chat-vision-toggle')).toBe(false)
+    expect(document.getElementById('chat-input')!.hasAttribute('maxlength')).toBe(false)
+  })
+})

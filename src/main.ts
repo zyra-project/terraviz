@@ -1445,8 +1445,14 @@ class InteractiveSphere {
    * the layer, and the fixture is no dataset's.
    */
   private orbitViewContext(): MapViewContext | null {
-    const context = this.renderer?.getViewContext() ?? null
-    if (!context) return null
+    const view = this.renderer?.getViewContext() ?? null
+    if (!view) return null
+    // The moment behind the time label, while there is one. A video's
+    // stays set after a picture replaces it, so a picture's comes from
+    // the dataset, as its label does (`datasetLoader.ts`).
+    const start = this.appState.currentDataset?.startTime
+    const shown = this.hlsService ? this.assertedLabelDate : start ? new Date(start) : null
+    const context: MapViewContext = { ...view, ...(shown && !Number.isNaN(shown.getTime()) ? { shownAt: shown.toISOString() } : {}) }
     const slot = this.viewports.getPrimaryIndex()
     const volume = this.panelVolumes.get(slot)
     if (!volume?.stream) return context

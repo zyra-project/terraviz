@@ -47,20 +47,10 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
     )
   }
 
-  // Keep this list in sync with MODEL_MAP in functions/api/chat/completions.ts.
-  // The client sorts models alphabetically before displaying in the picker.
+  // The one model that answers (`v1/orbit/ask.ts`), under the name the
+  // chat knows it by (`src/services/orbitService.ts`).
   return new Response(
-    JSON.stringify({
-      object: 'list',
-      data: [
-        { id: 'llama-4-scout', object: 'model', owned_by: 'cloudflare' },
-        { id: 'llama-3.3-70b', object: 'model', owned_by: 'cloudflare' },
-        { id: 'llama-3.1-70b', object: 'model', owned_by: 'cloudflare' },
-        { id: 'llama-3.1-8b', object: 'model', owned_by: 'cloudflare' },
-        { id: 'llama-3.2-3b', object: 'model', owned_by: 'cloudflare' },
-        { id: 'llama-3.2-11b-vision', object: 'model', owned_by: 'cloudflare' },
-      ],
-    }),
+    JSON.stringify({ object: 'list', data: [{ id: 'llama-4-scout', object: 'model', owned_by: 'cloudflare' }] }),
     { headers },
   )
 }
