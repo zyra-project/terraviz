@@ -91,7 +91,6 @@ export async function chargeDay(env: ChatCapEnv, address: string, neurons: numbe
   const cap = dailyCap(env)
   const db = env.CATALOG_DB
   if (cap === 0 || !db) return true
-  if (neurons > cap) return false
   const day = now.toISOString().slice(0, 10)
   try {
     const bucket = await bucketFor(address, day, env.PREVIEW_SIGNING_KEY)
@@ -99,11 +98,11 @@ export async function chargeDay(env: ChatCapEnv, address: string, neurons: numbe
       db.prepare('DELETE FROM chat_daily_usage WHERE day < ?').bind(day),
       db
         .prepare(
-          `INSERT INTO chat_daily_usage (day, bucket, neurons) VALUES (?, ?, ?)
+          `INSERT INTO chat_daily_usage (day, bucket, neurons) SELECT ?, ?, ? WHERE ? <= ?
            ON CONFLICT(day, bucket) DO UPDATE SET neurons = neurons + excluded.neurons
             WHERE neurons + excluded.neurons <= ?`,
         )
-        .bind(day, bucket, neurons, cap),
+        .bind(day, bucket, neurons, neurons, cap, cap),
     ])
     return charged.meta.changes > 0
   } catch (err) {

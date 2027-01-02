@@ -388,12 +388,34 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
   }
 
   const hasTools = supportsTools && !!body.tools?.length
+  const hasImages = messagesContainImages(truncated)
+  const isLegacyVision = LEGACY_VISION_MODELS.has(cfModel)
+  const isNativeMultimodal = NATIVE_MULTIMODAL_MODELS.has(cfModel)
+  // Which of the three paths below the request takes, and what each sends.
+  const legacy = isLegacyVision ? extractImageAndNormalise(truncated) : null
+  const multipart = !legacy && (hasTools || (hasImages && isNativeMultimodal))
+  // Plain text, no tools, no images: real streaming path (unchanged).
+  // Guard against content: null (assistant tool-call echoes) and
+  // role: 'tool' messages that shouldn't reach this path but might
+  // if supportsTools is false and the client sends stale history.
+  const plain = truncated
+    .filter(m => m.role !== 'tool')
+    .map(m => ({
+      role: m.role,
+      content: typeof m.content === 'string'
+        ? m.content
+        : Array.isArray(m.content)
+          ? m.content.filter(p => p.type === 'text').map(p => p.text ?? '').join('\n')
+          : '',
+    }))
 
-  // Charged for what the model is sent, not for the body it came in. Typed
-  // as a spent quota, which the SPA already answers by using its local
-  // engine and not retrying.
-  const sent = JSON.stringify([truncated, hasTools ? body.tools : null])
-  const estimate = estimateNeurons(cfModel, new TextEncoder().encode(sent).length - checked.imageBytes, checked.images, DEFAULT_MAX_TOKENS)
+  // Charged for what the model is sent, not for the body it came in: the
+  // plain path drops images and tool results. Typed as a spent quota, which
+  // the SPA already answers by using its local engine and not retrying.
+  const sent = JSON.stringify([legacy ? legacy.textMessages : multipart ? truncated : plain, hasTools ? body.tools : null])
+  const images = legacy ? Number(legacy.image !== null) : multipart ? checked.images : 0
+  const textBytes = new TextEncoder().encode(sent).length - (multipart ? checked.imageBytes : 0)
+  const estimate = estimateNeurons(cfModel, textBytes, images, DEFAULT_MAX_TOKENS)
   if (!(await chargeDay(context.env, context.request.headers.get('CF-Connecting-IP') ?? 'anon', estimate))) {
     return new Response(
       JSON.stringify({ error: { message: 'Daily limit reached. It starts again at midnight UTC.', type: 'quota_exhausted', code: 'daily_limit' } }),
@@ -401,17 +423,13 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
     )
   }
 
-  const hasImages = messagesContainImages(truncated)
-  const isLegacyVision = LEGACY_VISION_MODELS.has(cfModel)
-  const isNativeMultimodal = NATIVE_MULTIMODAL_MODELS.has(cfModel)
-
   try {
     // Legacy vision path — only when the user explicitly selects
     // llama-3.2-11b-vision. The API shape differs from modern models
     // (separate image field, license acceptance, no streaming), so it
     // keeps its own code path.
-    if (isLegacyVision) {
-      const { image, textMessages } = extractImageAndNormalise(truncated)
+    if (legacy) {
+      const { image, textMessages } = legacy
       if (body.stream) {
         return await visionStreamShim(context.env.AI, cfModel, textMessages, cors, image)
       }
@@ -426,7 +444,7 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
     // in OpenAI-format SSE chunks. Real streaming is only used for the
     // plain-text no-tools no-images case so the common path still gets
     // token-by-token streaming UX.
-    if (hasTools || (hasImages && isNativeMultimodal)) {
+    if (multipart) {
       if (body.stream) {
         return await toolStreamShim(context.env.AI, cfModel, truncated, body.tools, cors)
       }
@@ -479,24 +497,10 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       })
     }
 
-    // Plain text, no tools, no images: real streaming path (unchanged).
-    // Guard against content: null (assistant tool-call echoes) and
-    // role: 'tool' messages that shouldn't reach this path but might
-    // if supportsTools is false and the client sends stale history.
-    const textMessages = truncated
-      .filter(m => m.role !== 'tool')
-      .map(m => ({
-        role: m.role,
-        content: typeof m.content === 'string'
-          ? m.content
-          : Array.isArray(m.content)
-            ? m.content.filter(p => p.type === 'text').map(p => p.text ?? '').join('\n')
-            : '',
-      }))
     if (body.stream) {
-      return await streamResponse(context.env.AI, cfModel, textMessages, cors)
+      return await streamResponse(context.env.AI, cfModel, plain, cors)
     }
-    return await nonStreamResponse(context.env.AI, cfModel, textMessages, cors)
+    return await nonStreamResponse(context.env.AI, cfModel, plain, cors)
   } catch (err) {
     // The one place the upstream-failure contract is built: the
     // binding's throws, the tool shim and the raw streaming path all

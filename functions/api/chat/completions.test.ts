@@ -750,6 +750,20 @@ describe('POST /api/chat/completions — bounds on an unauthenticated route', ()
     expect((await send({ messages, stream: false, pad: 'x'.repeat(200_000) })).status).toBe(200)
   })
 
+  it('does not charge for images and tool results the chosen model is not sent', async () => {
+    const run = vi.fn(ok())
+    const env = { CATALOG_DB: asD1(seedFixtures({ count: 0 })), ORBIT_ADDRESS_DAILY_NEURONS: '40' }
+    const picture = { type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA' } }
+    const messages = [
+      { role: 'user', content: [{ type: 'text', text: 'hi' }, picture] },
+      { role: 'tool', tool_call_id: 'a', content: 'x'.repeat(50_000) },
+      { role: 'user', content: 'and now?' },
+    ]
+    const res = await onRequestPost(ctx({ body: { model: 'llama-3.2-3b', messages, stream: false }, headers: { 'cf-connecting-ip': '203.0.113.93' }, run, env }))
+    expect(res.status).toBe(200)
+    expect(JSON.stringify(run.mock.calls)).not.toContain('xxx')
+  })
+
   it('limits requests with no client address instead of skipping the limit', async () => {
     const send = () => onRequestPost(ctx({ body: { messages: MESSAGES, stream: false }, headers: { 'cf-connecting-ip': null }, run: ok() }))
     for (let i = 0; i < RATE_LIMIT; i++) expect((await send()).status).toBe(200)

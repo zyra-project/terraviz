@@ -35,6 +35,7 @@ describe('chargeDay', () => {
   it('refuses a request larger than the whole cap', async () => {
     const { env } = setup('100')
     expect(await chargeDay(env, IP, 101, MONDAY)).toBe(false)
+    expect(await chargeDay(env, IP, 100, MONDAY)).toBe(true)
   })
 
   it('counts an IPv6 caller across its /64, and another address apart', async () => {
@@ -60,7 +61,8 @@ describe('chargeDay', () => {
     const { env, sqlite } = setup('100')
     sqlite.exec('DROP TABLE chat_daily_usage')
     expect(await chargeDay(env, IP, 50, MONDAY)).toBe(true)
-    expect(warn).toHaveBeenCalledOnce()
+    expect(await chargeDay(env, IP, 101, MONDAY)).toBe(true)
+    expect(warn).toHaveBeenCalledTimes(2)
     warn.mockRestore()
     expect(await chargeDay({}, IP, 50, MONDAY)).toBe(true)
     expect(await chargeDay({ ...env, ORBIT_ADDRESS_DAILY_NEURONS: '0' }, IP, 1e9, MONDAY)).toBe(true)
