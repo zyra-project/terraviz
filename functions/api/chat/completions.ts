@@ -12,6 +12,7 @@
 import { isOrbitEnabled, orbitDisabledResponse, type OrbitGateEnv } from '../_lib/orbit-gate'
 import { isWorkersAiQuotaError, workersAiErrorMessage } from '../_lib/workers-ai-error'
 import { makeRateLimiter } from '../_lib/client-rate-key'
+import { chargeDay, estimateNeurons, type ChatCapEnv } from '../_lib/chat-daily-cap'
 import { readBounded } from '../_lib/read-bounded'
 import {
   extractModelText,
@@ -19,7 +20,7 @@ import {
   type WorkersAiToolCall,
 } from '../_lib/workers-ai-text'
 
-interface Env extends OrbitGateEnv {
+interface Env extends OrbitGateEnv, ChatCapEnv {
   AI: {
     run(
       model: string,
@@ -146,8 +147,8 @@ const DEFAULT_MAX_TOKENS = 512
  * `clientRateKey(CF-Connecting-IP)`, so an IPv6 /64 is one caller, and
  * a request with no address counts in one shared `anon` bucket rather
  * than skipping the limit. Per isolate, so this is a floor on one
- * caller's pace, not a quota: a shared limit belongs at the edge (a
- * WAF rate-limiting rule, or AI Gateway).
+ * caller's pace, not a quota. The daily cap (`_lib/chat-daily-cap.ts`)
+ * is counted across isolates.
  */
 export const RATE_LIMIT = 30
 const isRateLimited = makeRateLimiter(RATE_LIMIT)
@@ -213,16 +214,18 @@ const malformed = (error: string): BoundsError => ({ status: 400, error })
  * caller's objects and forwarding them let extra keys ride along
  * uncounted: an image URL on a text part, a long `detail` on an image,
  * extra keys on a tool call. Counts the messages after truncation,
- * and the tools.
+ * and the tools. The images and their length come back too, for the
+ * daily cap's estimate.
  */
 export function normaliseChatRequest(
   messages: unknown[],
   tools: unknown,
-): { ok: true; messages: ChatMessage[] } | ({ ok: false } & BoundsError) {
+): { ok: true; messages: ChatMessage[]; images: number; imageBytes: number } | ({ ok: false } & BoundsError) {
   const fail = (e: BoundsError) => ({ ok: false as const, ...e })
   const out: ChatMessage[] = []
   let textChars = 0
   let images = 0
+  let imageBytes = 0
   for (const m of messages) {
     if (!isObject(m)) return fail(malformed('Each message must be an object'))
     if (typeof m.role !== 'string' || !ROLES.has(m.role)) return fail(malformed('Unknown message role'))
@@ -243,6 +246,7 @@ export function normaliseChatRequest(
           typeof part.image_url.url === 'string' && IMAGE_DATA_URL_RE.test(part.image_url.url)
         ) {
           images++
+          imageBytes += part.image_url.url.length
           parts.push({ type: 'image_url', image_url: { url: part.image_url.url } })
         } else {
           return fail(malformed('Content parts must be text, or an image as a base64 data URL'))
@@ -288,7 +292,7 @@ export function normaliseChatRequest(
     }
     if (toolsChars > MAX_TOOLS_JSON_CHARS) return fail({ status: 413, error: 'Too many tools' })
   }
-  return { ok: true, messages: out }
+  return { ok: true, messages: out, images, imageBytes }
 }
 
 // Allowed CORS origins — same-origin in production, localhost for dev
@@ -387,14 +391,45 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
   const hasImages = messagesContainImages(truncated)
   const isLegacyVision = LEGACY_VISION_MODELS.has(cfModel)
   const isNativeMultimodal = NATIVE_MULTIMODAL_MODELS.has(cfModel)
+  // Which of the three paths below the request takes, and what each sends.
+  const legacy = isLegacyVision ? extractImageAndNormalise(truncated) : null
+  const multipart = !legacy && (hasTools || (hasImages && isNativeMultimodal))
+  // Plain text, no tools, no images: real streaming path (unchanged).
+  // Guard against content: null (assistant tool-call echoes) and
+  // role: 'tool' messages that shouldn't reach this path but might
+  // if supportsTools is false and the client sends stale history.
+  const plain = truncated
+    .filter(m => m.role !== 'tool')
+    .map(m => ({
+      role: m.role,
+      content: typeof m.content === 'string'
+        ? m.content
+        : Array.isArray(m.content)
+          ? m.content.filter(p => p.type === 'text').map(p => p.text ?? '').join('\n')
+          : '',
+    }))
+
+  // Charged for what the model is sent, not for the body it came in: the
+  // plain path drops images and tool results. Typed as a spent quota, which
+  // the SPA already answers by using its local engine and not retrying.
+  const sent = JSON.stringify([legacy ? legacy.textMessages : multipart ? truncated : plain, hasTools ? body.tools : null])
+  const images = legacy ? Number(legacy.image !== null) : multipart ? checked.images : 0
+  const textBytes = new TextEncoder().encode(sent).length - (multipart ? checked.imageBytes : 0)
+  const estimate = estimateNeurons(cfModel, textBytes, images, DEFAULT_MAX_TOKENS)
+  if (!(await chargeDay(context.env, context.request.headers.get('CF-Connecting-IP') ?? 'anon', estimate))) {
+    return new Response(
+      JSON.stringify({ error: { message: 'Daily limit reached. It starts again at midnight UTC.', type: 'quota_exhausted', code: 'daily_limit' } }),
+      { status: 429, headers: { ...cors, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } },
+    )
+  }
 
   try {
     // Legacy vision path — only when the user explicitly selects
     // llama-3.2-11b-vision. The API shape differs from modern models
     // (separate image field, license acceptance, no streaming), so it
     // keeps its own code path.
-    if (isLegacyVision) {
-      const { image, textMessages } = extractImageAndNormalise(truncated)
+    if (legacy) {
+      const { image, textMessages } = legacy
       if (body.stream) {
         return await visionStreamShim(context.env.AI, cfModel, textMessages, cors, image)
       }
@@ -409,7 +444,7 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
     // in OpenAI-format SSE chunks. Real streaming is only used for the
     // plain-text no-tools no-images case so the common path still gets
     // token-by-token streaming UX.
-    if (hasTools || (hasImages && isNativeMultimodal)) {
+    if (multipart) {
       if (body.stream) {
         return await toolStreamShim(context.env.AI, cfModel, truncated, body.tools, cors)
       }
@@ -462,24 +497,10 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       })
     }
 
-    // Plain text, no tools, no images: real streaming path (unchanged).
-    // Guard against content: null (assistant tool-call echoes) and
-    // role: 'tool' messages that shouldn't reach this path but might
-    // if supportsTools is false and the client sends stale history.
-    const textMessages = truncated
-      .filter(m => m.role !== 'tool')
-      .map(m => ({
-        role: m.role,
-        content: typeof m.content === 'string'
-          ? m.content
-          : Array.isArray(m.content)
-            ? m.content.filter(p => p.type === 'text').map(p => p.text ?? '').join('\n')
-            : '',
-      }))
     if (body.stream) {
-      return await streamResponse(context.env.AI, cfModel, textMessages, cors)
+      return await streamResponse(context.env.AI, cfModel, plain, cors)
     }
-    return await nonStreamResponse(context.env.AI, cfModel, textMessages, cors)
+    return await nonStreamResponse(context.env.AI, cfModel, plain, cors)
   } catch (err) {
     // The one place the upstream-failure contract is built: the
     // binding's throws, the tool shim and the raw streaming path all

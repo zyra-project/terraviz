@@ -16,7 +16,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { defaultFeatures } from '../../../src/types/node-features'
 import { NODE_FEATURES_CACHE_KEY } from '../v1/_lib/node-settings-store'
-import { makeKV } from '../v1/_lib/test-helpers'
+import { asD1, makeKV, seedFixtures } from '../v1/_lib/test-helpers'
 import {
   EMPTY_STREAM_PROBE_TIMEOUT_MS,
   MAX_IMAGES,
@@ -725,6 +725,43 @@ describe('POST /api/chat/completions — bounds on an unauthenticated route', ()
 
     for (let i = 0; i < RATE_LIMIT; i++) expect((await send(`2001:db8:1:2::${(i + 1).toString(16)}`)).status).toBe(200)
     expect((await send('2001:db8:1:2:ffff::1')).status).toBe(429)
+  })
+
+  it('stops one address at its daily cap, as a spent quota, before the model', async () => {
+    const run = vi.fn(ok())
+    const env = { CATALOG_DB: asD1(seedFixtures({ count: 0 })), ORBIT_ADDRESS_DAILY_NEURONS: '100' }
+    const send = (ip: string) => onRequestPost(ctx({ body: { messages: MESSAGES, stream: false }, headers: { 'cf-connecting-ip': ip }, run, env }))
+    // A short message is charged about 40, nearly all for the reply.
+    for (let i = 0; i < 2; i++) expect((await send('203.0.113.90')).status).toBe(200)
+    const calls = run.mock.calls.length
+    const res = await send('203.0.113.90')
+    expect(res.status).toBe(429)
+    expect(((await res.json()) as { error: unknown }).error).toMatchObject({ type: 'quota_exhausted', code: 'daily_limit' })
+    expect(run).toHaveBeenCalledTimes(calls)
+    expect((await send('203.0.113.91')).status).toBe(200)
+  })
+
+  it('charges for what the model is sent: not padding, and a picture at a flat rate', async () => {
+    const env = { CATALOG_DB: asD1(seedFixtures({ count: 0 })), ORBIT_ADDRESS_DAILY_NEURONS: '120' }
+    const send = (body: unknown) => onRequestPost(ctx({ body, headers: { 'cf-connecting-ip': '203.0.113.92' }, run: vi.fn(ok()), env }))
+    const picture = { type: 'image_url', image_url: { url: `data:image/png;base64,${'A'.repeat(200_000)}` } }
+    // Either would be over 1,000 if its bytes were counted as text.
+    const messages = [{ role: 'user', content: [{ type: 'text', text: 'hi' }, picture] }]
+    expect((await send({ messages, stream: false, pad: 'x'.repeat(200_000) })).status).toBe(200)
+  })
+
+  it('does not charge for images and tool results the chosen model is not sent', async () => {
+    const run = vi.fn(ok())
+    const env = { CATALOG_DB: asD1(seedFixtures({ count: 0 })), ORBIT_ADDRESS_DAILY_NEURONS: '40' }
+    const picture = { type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA' } }
+    const messages = [
+      { role: 'user', content: [{ type: 'text', text: 'hi' }, picture] },
+      { role: 'tool', tool_call_id: 'a', content: 'x'.repeat(50_000) },
+      { role: 'user', content: 'and now?' },
+    ]
+    const res = await onRequestPost(ctx({ body: { model: 'llama-3.2-3b', messages, stream: false }, headers: { 'cf-connecting-ip': '203.0.113.93' }, run, env }))
+    expect(res.status).toBe(200)
+    expect(JSON.stringify(run.mock.calls)).not.toContain('xxx')
   })
 
   it('limits requests with no client address instead of skipping the limit', async () => {

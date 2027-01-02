@@ -445,6 +445,16 @@ describe('processMessage — quota-exhausted LLM errors', () => {
     expect(done.fallback).toBe(true)
   })
 
+  it('offers the local engine\'s datasets with its text', async () => {
+    const { streamChat } = await import('./llmProvider')
+    vi.mocked(streamChat).mockImplementation(async function* () {
+      yield { type: 'error' as const, message: 'Daily limit reached', code: 'quota_exhausted' as const }
+    })
+    const ids = (await run('tell me about ocean')).flatMap(c => (c.type === 'action' && c.action.type === 'load-dataset' ? [c.action.datasetId] : []))
+    expect(ids.length).toBeGreaterThan(0)
+    expect(new Set(ids).size).toBe(ids.length)
+  })
+
   it('does not retry a quota error that arrives on a tool round', async () => {
     // The same signal from the tool path: round 1 asks for a catalog
     // search, round 2 is refused for quota. One attempt, two rounds.

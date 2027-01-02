@@ -387,7 +387,8 @@ function degradedBadgeText(reason: DegradedReason): string {
     case 'quota_exhausted':
       // Phase 1f/I — text matches the state's actual semantics. The
       // SPA only flips this reason in response to a Workers AI 4006
-      // (quota *exhausted*, not "approaching"). The earlier
+      // (quota *exhausted*, not "approaching"), or the chat's own daily
+      // cap for one address, which is reported the same way. The earlier
       // "approaching limit" copy implied a softer state than the
       // server signals.
       return t('chat.degraded.quotaExhausted')

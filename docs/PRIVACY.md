@@ -373,6 +373,14 @@ leaving your device, by the nature of how AI models work.
 - **We do not keep a copy** of your Orbit messages on our servers.
   Our proxy forwards the request, streams back the response, and
   holds nothing
+- **We limit how much one address can use in a day**, to make it
+  harder to use up Orbit for everyone. We do not store your IP address
+  for this. We use it to pick a number from 0 to 4,095, and we store an
+  estimate of the AI time used under that number that day. Many
+  addresses could get the same number, but on a quiet day yours may be
+  the only one using it. The number is picked again each day (UTC). Old
+  entries are deleted the next time someone chats on a later day.
+  Cloudflare's database backups can keep them for up to 30 days more
 - **Your chat history stays on your device**, in your browser's
   session storage, which is cleared when you close the tab. Clearing the
   chat clears the history
@@ -582,6 +590,8 @@ Everything we store runs on **Cloudflare**:
 - **Feedback submissions and Orbit ratings**: Cloudflare D1 (a
   managed SQLite database)
 - **Crash reports**: Cloudflare D1, in a separate table from feedback
+- **Orbit's daily limit**: Cloudflare D1, as a day, a number from 0 to
+  4,095 and an estimated usage total (section 4)
 - **Orbit chat proxy**: our Cloudflare Workers endpoint forwards your
   message to the AI model that generates the reply and streams the
   reply back. The proxy does not log or store message contents. If

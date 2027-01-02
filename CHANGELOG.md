@@ -16,6 +16,21 @@ referenced in [`README.md`](README.md).
 
 ---
 
+## Unreleased - Orbit's chat: a daily cap for each address
+
+One address can now spend at most 5,000 estimated neurons a day on
+`/api/chat/completions`, about 11 to 23 questions. Past that the chat
+answers 429 and the app uses its local engine.
+
+- **Migration 0065** adds `chat_daily_usage`. Without it there is no cap.
+- **`ORBIT_ADDRESS_DAILY_NEURONS`** changes the cap, and `0` turns it
+  off. Raise it where many people share one address, such as a kiosk, a
+  school or a museum.
+- **Fixed:** when the AI could not answer, the local engine's reply
+  arrived without its Load buttons.
+
+---
+
 ## Unreleased - Data notices: replacing a notice needs an editor or admin
 
 Replacing a dataset's data notice with another library entry now needs
