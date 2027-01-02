@@ -21,6 +21,7 @@ import type {
   PublisherWorkflow,
   PublisherWorkflowRun,
 } from '../../../src/ui/publisher/workflows-api'
+import type { OrbitPlace } from '../../../src/types/orbit-places'
 import type { TourListItem } from '../../../src/ui/tourAuthoring/api'
 import type {
   DataNoticeEntry,
@@ -649,6 +650,30 @@ export function publisherConflictFixtures(): FixtureRule[] {
   }, ...publisherFixtures()]
 }
 
+/** Two places that may use Orbit: a server with a key and a website. */
+const orbitPlaces: OrbitPlace[] = [
+  {
+    id: '01JORBPLACE00000000000001',
+    name: 'Coastal island',
+    kind: 'key',
+    origin: null,
+    keyHint: 'x7Qf',
+    dailyLimit: 3000,
+    enabled: true,
+    today: { neurons: 945, questions: 21 },
+  },
+  {
+    id: '01JORBPLACE00000000000002',
+    name: 'Visitor center site',
+    kind: 'site',
+    origin: 'https://www.coastal.example.org',
+    keyHint: null,
+    dailyLimit: 1000,
+    enabled: false,
+    today: { neurons: 0, questions: 0 },
+  },
+]
+
 export function publisherFixtures(
   opts: {
     admin?: boolean
@@ -694,6 +719,9 @@ export function publisherFixtures(
     // mistaken for a read. Assign first: rules substring-match in order.
     { url: '/api/v1/publish/data-notices/assign', method: 'POST', json: { assigned: 1 } },
     { url: '/api/v1/publish/data-notices', method: 'GET', json: dataNoticeLibrary },
+    // The list answers GET only, so a scene's write is never mistaken
+    // for a read.
+    { url: '/api/v1/publish/orbit-places', method: 'GET', json: { places: orbitPlaces } },
     // Feature toggles: all-on so every portal surface stays visible in
     // captures. The authed node-settings rule backs the Features card
     // AND the gated pages' fetchFeatures(); the public node-profile

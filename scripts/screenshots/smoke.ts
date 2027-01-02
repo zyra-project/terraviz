@@ -1172,6 +1172,44 @@ const checks: Check[] = [
     },
   },
   {
+    name: 'publisher Orbit places card: refuses a bad address, adds a place and shows its key once',
+    fixtures: [
+      {
+        url: '/api/v1/publish/orbit-places',
+        method: 'POST',
+        status: 201,
+        json: {
+          place: {
+            id: '01JORBPLACE00000000000003', name: 'Helix globe', kind: 'key', origin: null, keyHint: 'wxyz',
+            dailyLimit: 1000, enabled: true, today: { neurons: 0, questions: 0 },
+          },
+          key: 'tvo_shown-once-wxyz',
+        },
+      },
+      ...publisherFixtures({ admin: true }),
+    ],
+    async run(page) {
+      await gotoApp(page, '/publish/node-profile')
+      const card = page.locator('.publisher-orbit-places')
+      await card.waitFor({ timeout: 15_000 })
+      assert((await card.locator('.publisher-orbit-places-item').count()) === 2, 'the stored places should be listed')
+      await card.getByRole('textbox', { name: 'Name' }).fill('Helix globe')
+      const address = card.getByRole('textbox', { name: 'Website address' })
+      await address.fill('https://*.example.org')
+      const add = card.getByRole('button', { name: 'Add place' })
+      await add.click()
+      assert((await address.getAttribute('aria-invalid')) === 'true', 'a wildcard address should be refused inline')
+      await card.locator('input[type="radio"][value="key"]').check()
+      assert(!(await address.isVisible()), 'a place with a key has no address to enter')
+      await add.click()
+      const key = card.locator('.publisher-orbit-places-key')
+      await key.waitFor({ timeout: 5_000 })
+      assert((await key.locator('input').inputValue()) === 'tvo_shown-once-wxyz', 'the new key should be shown')
+      await key.getByRole('button', { name: 'I saved it' }).click()
+      assert(!(await card.innerHTML()).includes('tvo_'), 'the key should be gone from the page')
+    },
+  },
+  {
     name: 'publisher Embedding card: the list posture edits sites and refuses a bad one inline',
     fixtures: publisherFixtures({ admin: true }),
     async run(page) {
