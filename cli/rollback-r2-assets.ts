@@ -243,9 +243,6 @@ async function rollbackOneAsset(
   // Stage 2 — PATCH back to the original URL. Commit point.
   const patched = await ctx.client.updateDataset<DatasetUpdateEnvelope>(datasetId, {
     [column]: toUrl,
-    // The same picture at its old address: without this the node clears
-    // the words written for it.
-    ...(assetType === 'legend' && row.legend_description ? { legend_description: row.legend_description } : {}),
   })
   if (!patched.ok) {
     const msg =
@@ -257,6 +254,16 @@ async function rollbackOneAsset(
     return result
   }
   ctx.stdout.write(`[${datasetId}] ${assetType} ✓ ${column} → ${toUrl}\n`)
+
+  // The node cleared the words with the picture. They may not fit the one
+  // that is back (`--to-url`, or a legend replaced since the snapshot), so
+  // a person decides, and has them here.
+  if (assetType === 'legend' && row.legend_description) {
+    ctx.stdout.write(
+      `[${datasetId}] legend ! its description was cleared. If it fits this picture, set legend_description again to:\n` +
+        `  ${row.legend_description.replace(/\s+/g, ' ')}\n`,
+    )
+  }
 
   // Stage 3 — delete the R2 object (cleanup; non-fatal).
   if (!r2Config.endpoint || !r2Config.accessKeyId || !r2Config.secretAccessKey) {

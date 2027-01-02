@@ -154,7 +154,7 @@ describe('runRollbackR2Assets — single-row', () => {
     })
     const { client, handles } = fakeClient({ row })
     const deleteR2Object = vi.fn(async () => ({ key: 'x', durationMs: 1 }))
-    const { ctx } = makeCtx(client, [row.id])
+    const { ctx, out } = makeCtx(client, [row.id])
     const code = await runRollbackR2Assets(ctx, {
       r2Config: R2_CONFIG,
       deleteR2Object,
@@ -167,8 +167,10 @@ describe('runRollbackR2Assets — single-row', () => {
     // matching NOAA URL recovered from the snapshot.
     const patchBodies = handles.updateDataset.mock.calls.map(c => c[1] as Record<string, unknown>)
     const merged = Object.assign({}, ...patchBodies)
-    // Only the legend's own PATCH carries the words written for it.
-    expect(patchBodies.filter(b => 'legend_description' in b)).toEqual([{ legend_ref: NOAA_LEGEND, legend_description: 'Red: 5.' }])
+    // The picture that is back may be another one, so its words are
+    // printed for a person and not sent.
+    expect(patchBodies.some(b => 'legend_description' in b)).toBe(false)
+    expect(out.text()).toContain('Red: 5.')
     expect(merged).toMatchObject({
       thumbnail_ref: NOAA_THUMB,
       legend_ref: NOAA_LEGEND,
