@@ -20,8 +20,8 @@
  * the hash, so a caller cannot work out which address shares a chosen
  * visitor's bucket and fill it.
  *
- * **Charged before the model runs**, at more than an answer can cost, and
- * the rest handed back after ({@link refundDay}). An isolate that dies in
+ * **Charged before the model runs**, at more than nearly any answer
+ * costs, and set right after ({@link settleDay}). An isolate that dies in
  * between leaves the charge standing.
  *
  * **Fails open.** With no database, no 0065 or a failed write, the chat
@@ -32,7 +32,7 @@ import { clientRateKey } from './client-rate-key'
 
 const BUCKETS = 4096
 
-/** About 50 to 90 questions, and half of the free plan's 10,000 a day. */
+/** About 65 to 75 questions, and half of the free plan's 10,000 a day. */
 export const DEFAULT_DAILY_CAP = 5_000
 
 export interface ChatCapEnv {
@@ -86,15 +86,17 @@ export async function chargeDay(env: ChatCapEnv, address: string, neurons: numbe
   }
 }
 
-/** Hand back what a charge turned out not to need. A failure leaves the
- *  charge standing, which errs toward stopping. `now` is the charge's own
+/** Add what an answer cost beyond its charge, or with a negative number
+ *  hand back what it did not use. A long question in a script with many
+ *  tokens a letter can cost more than the charge. A failure leaves the
+ *  charge standing. `now` is the charge's own
  *  time, so an answer that ends after midnight is not handed to the new
  *  day. */
-export async function refundDay(env: ChatCapEnv, address: string, neurons: number, now: Date): Promise<void> {
+export async function settleDay(env: ChatCapEnv, address: string, neurons: number, now: Date): Promise<void> {
   const db = env.CATALOG_DB
-  const back = Math.floor(neurons)
-  if (dailyCap(env) === 0 || !db || back <= 0) return
+  const change = Math.ceil(neurons)
+  if (dailyCap(env) === 0 || !db || change === 0) return
   const day = now.toISOString().slice(0, 10)
   const bucket = await bucketFor(address, day, env.PREVIEW_SIGNING_KEY)
-  await db.prepare('UPDATE chat_daily_usage SET neurons = MAX(0, neurons - ?) WHERE day = ? AND bucket = ?').bind(back, day, bucket).run()
+  await db.prepare('UPDATE chat_daily_usage SET neurons = MAX(0, neurons + ?) WHERE day = ? AND bucket = ?').bind(change, day, bucket).run()
 }

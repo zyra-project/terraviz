@@ -20,7 +20,7 @@ const VIEW: MapViewContext = {
   bounds: { west: -180, south: -90, east: 180, north: 90 }, visibleCountries: [], visibleOceans: [],
 }
 const turn = (over: Partial<OrbitTurn> = {}): OrbitTurn => ({
-  question: 'What is this?', history: [], datasets: DATASETS, current: null, level: 'general', view: null, timeLabel: null, ...over,
+  question: 'What is this?', history: [], datasets: DATASETS, current: null, level: 'general', view: null, timeLabel: () => null, ...over,
 })
 const message = (role: 'user' | 'docent', text: string, over: Partial<ChatMessage> = {}): ChatMessage => ({ id: text, role, text, timestamp: 0, ...over })
 
@@ -81,6 +81,7 @@ describe('what it sends', () => {
       history: [
         message('user', 'one'), message('docent', 'first'),
         message('user', 'two'), message('docent', 'offline', { llmContext: { fallback: true } as ChatMessage['llmContext'] }),
+        message('user', 'before a reload'), message('docent', 'offline', { offline: true }),
         message('user', 'three'), message('docent', 'See this. [[LOAD:SMOKE]]', { actions: [{ type: 'load-dataset', datasetId: 'SMOKE', datasetTitle: 'Smoke Forecast' }] }),
       ],
     }))
@@ -125,6 +126,25 @@ describe('what comes back', () => {
       .toEqual([{ type: 'fly-to', lat: 40, lon: -105.3 }, { type: 'add-marker', lat: 40, lng: -105.3, label: 'Boulder' }])
   })
 
+  it('goes by where the AI put a place when that is not the one it knows', async () => {
+    const outlined = async (name: string, latitude: number, longitude: number): Promise<boolean> =>
+      (await actsFor({ type: 'place', name, latitude, longitude })).actions[0]?.type === 'highlight-region'
+    expect(await outlined('Georgia', 32.7, -83.4)).toBe(true)
+    expect(await outlined('Georgia', 42.3, 43.4)).toBe(false)
+    expect(await outlined('Georgia', 0, 0)).toBe(true)
+    // Its box crosses the 180th meridian.
+    expect(await outlined('Pacific Ocean', 0, -160)).toBe(true)
+    expect(await outlined('Pacific Ocean', 0, 0.1)).toBe(false)
+  })
+
+  it('knows which dataset a single frame came from, and offers another frame for another date', async () => {
+    const current = { ...DATASETS.find(d => d.id === 'FRAMES')!, id: 'FRAMES#frame=2', startTime: undefined, frames: undefined } as Dataset
+    const { text, actions } = await actsFor({ type: 'time', time: '2020-01-02' }, { current, view: VIEW })
+    expect(sent()).toMatchObject({ dataset: 'FRAMES', time: '2020-01-03T00:00:00.000Z' })
+    expect(actions).toMatchObject([{ type: 'load-frame', datasetId: 'FRAMES', frameQuery: '2020-01-02' }])
+    expect(text).toContain('I can show you')
+  })
+
   it('moves the date and the labels, and ignores an act it does not know', async () => {
     expect((await actsFor({ type: 'time', time: '2012-10-29' })).actions).toEqual([{ type: 'set-time', isoDate: '2012-10-29' }])
     expect((await actsFor({ type: 'labels' })).actions).toEqual([{ type: 'toggle-labels', visible: true }])
@@ -147,12 +167,14 @@ describe('what comes back', () => {
 
 describe('readings', () => {
   const measure = (how: string, name = '', latitude = 0, longitude = 0) =>
-    actsFor({ type: 'measure', how, name, latitude, longitude }, { current: SMOKE, timeLabel: 'Jan 2, 2027' }, { answer: 'It is 9999.', fixed: 'reading' })
+    actsFor({ type: 'measure', how, name, latitude, longitude }, { current: SMOKE, timeLabel: () => 'Jan 2, 2027' }, { answer: 'It is 9999.', fixed: 'reading' })
   beforeEach(() => registerAnalysisSource(SOURCE))
 
   it('finds the highest value itself, flies there and pins it', async () => {
     const { text, actions } = await measure('highest')
     expect(text).not.toContain('9999')
+    // A voice says only the text.
+    expect(text).toContain('240')
     expect(actions).toMatchObject([
       { type: 'measurement', valueText: expect.stringContaining('240') as string, frameTime: 'Jan 2, 2027' },
       { type: 'fly-to', fromMeasurement: true },
@@ -162,8 +184,18 @@ describe('readings', () => {
   })
 
   it('averages a place whose borders it knows', async () => {
-    const { actions } = await measure('average', 'Colorado', 39, -105.5)
+    const { text, actions } = await measure('average', 'Colorado', 39, -105.5)
+    expect(text).toContain('rough box around Colorado')
     expect(actions).toMatchObject([{ type: 'measurement' }, { type: 'show-analysis', scope: 'named', regionName: 'Colorado' }])
+  })
+
+  it('reads nothing from a dataset put on the globe meanwhile', async () => {
+    registerAnalysisSource({ ...SOURCE, frame: () => { const f = SOURCE.frame()!; return { ...f, options: { ...f.options, datasetId: 'OTHER' } } } })
+    for (const how of ['highest', 'average', 'here']) {
+      const { text, actions } = await measure(how, how === 'here' ? 'Boulder' : '', 40, -105.3)
+      expect(text).toContain("couldn't do that")
+      expect(actions).toEqual([])
+    }
   })
 
   it('reads one point of a place it does not, and says so', async () => {
@@ -182,7 +214,7 @@ describe('readings', () => {
   it('says there is no value outside the data, or where it is blank', async () => {
     for (const [lat, lon] of [[-40, 100], [6, -100]]) {
       const { text, actions } = await measure('here', 'Somewhere', lat, lon)
-      expect(text).toContain('no value')
+      expect(text).toContain("can't read a value")
       expect(actions).toEqual([])
     }
   })

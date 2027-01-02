@@ -3,7 +3,7 @@
 
 import { describe, expect, it, vi } from 'vitest'
 import { asD1, seedFixtures } from '../v1/_lib/test-helpers'
-import { bucketFor, chargeDay, dailyCap, DEFAULT_DAILY_CAP, refundDay } from './chat-daily-cap'
+import { bucketFor, chargeDay, dailyCap, DEFAULT_DAILY_CAP, settleDay } from './chat-daily-cap'
 
 const MONDAY = new Date('2027-01-04T10:00:00Z')
 const TUESDAY = new Date('2027-01-05T00:00:01Z')
@@ -76,24 +76,24 @@ describe('the numbers', () => {
   })
 })
 
-describe('refundDay', () => {
+describe('settleDay', () => {
   const spent = (sqlite: ReturnType<typeof setup>['sqlite']): unknown => (sqlite.prepare('SELECT neurons FROM chat_daily_usage').get() as { neurons: number } | undefined)?.neurons
 
-  it('hands back what an answer did not use, and never more than was charged', async () => {
+  it('hands back what an answer did not use, and adds what it cost beyond its charge', async () => {
     const { env, sqlite } = setup()
     await chargeDay(env, IP, 300, MONDAY)
-    await refundDay(env, IP, 229.7, MONDAY)
+    await settleDay(env, IP, -229.7, MONDAY)
     expect(spent(sqlite)).toBe(71)
-    await refundDay(env, IP, -50, MONDAY)
-    expect(spent(sqlite)).toBe(71)
-    await refundDay(env, IP, 1000, MONDAY)
+    await settleDay(env, IP, 49.5, MONDAY)
+    expect(spent(sqlite)).toBe(121)
+    await settleDay(env, IP, -1000, MONDAY)
     expect(spent(sqlite)).toBe(0)
   })
 
   it('hands nothing to the next day', async () => {
     const { env, sqlite } = setup()
     await chargeDay(env, IP, 300, TUESDAY)
-    await refundDay(env, IP, 229, MONDAY)
+    await settleDay(env, IP, -229, MONDAY)
     expect(spent(sqlite)).toBe(300)
   })
 })

@@ -51,7 +51,7 @@
       "id": 1,
       "type": "timeseries",
       "title": "Turn rounds distribution — direct vs tool-calling",
-      "description": "Phase 1f/E. Splits assistant turns by Phase 1d/Y's turn_rounds telemetry: double7=1 is a direct LLM reply (one Workers AI round), double7≥2 is a tool-calling turn (multiple rounds). The ratio is a leading indicator of per-turn cost — a sustained shift toward tool-calling means more neurons burned per turn.",
+      "description": "Phase 1f/E. Splits assistant turns by Phase 1d/Y's turn_rounds telemetry: double7=1 is a direct LLM reply (one Workers AI round), double7≥2 is a tool-calling turn (multiple rounds). The ratio is a leading indicator of per-turn cost — a sustained shift toward tool-calling means more neurons burned per turn. Since January 2027 the built-in AI always takes one round, so tool-calling turns are only those of an AI a visitor connected: the drop at that date is not a saving by itself.",
       "gridPos": {
         "x": 0,
         "y": 0,
@@ -180,7 +180,7 @@
       "id": 3,
       "type": "timeseries",
       "title": "Turn duration p95 — direct vs tool-calling",
-      "description": "Phase 1f/E. p95 of duration_ms (double3) per day, split by direct (turn_rounds=1) and tool-calling (turn_rounds≥2) assistant turns. Tool-calling turns dominate latency; widening gap suggests the LLM is taking more rounds to answer, an early signal of regression in the system prompt or grounding payload.",
+      "description": "Phase 1f/E. p95 of duration_ms (double3) per day, split by direct (turn_rounds=1) and tool-calling (turn_rounds≥2) assistant turns. Tool-calling turns dominate latency; widening gap suggests the LLM is taking more rounds to answer, an early signal of regression in the system prompt or grounding payload. Since January 2027 tool-calling turns are only those of an AI a visitor connected.",
       "gridPos": {
         "x": 0,
         "y": 8,

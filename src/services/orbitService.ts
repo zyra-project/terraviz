@@ -15,7 +15,7 @@
 import type { ChatAction, ChatMessage, Dataset, DocentConfig, MapViewContext } from '../types'
 import { analysisAvailability, analysisChip, executeFindExtremum, executeProbeValue, executeSummarizeRegion, measurementActions } from './docentAnalysisTools'
 import { isOrbitRefusal } from './orbitAvailability'
-import { resolveRegion, boundsToGeoJSON } from '../data/regions'
+import { resolveRegion, boundsToGeoJSON, type RegionEntry } from '../data/regions'
 import { resolveFrameQuery } from '../utils/frames'
 import { getLocale, t } from '../i18n'
 import { logger } from '../utils/logger'
@@ -56,8 +56,9 @@ export interface OrbitTurn {
   current: Dataset | null
   level: string
   view: MapViewContext | null
-  /** The date label on screen, which a reading is quoted with. */
-  timeLabel: string | null
+  /** The date label on screen, which a reading is quoted with. Asked for
+   *  when the reading is taken: a video moves on while the AI thinks. */
+  timeLabel: () => string | null
 }
 
 export type OrbitOutcome =
@@ -91,15 +92,27 @@ function earlierTurns(history: ChatMessage[]): Array<{ question: string; answer:
   const turns: Array<{ question: string; answer: string }> = []
   for (let i = 1; i < history.length; i++) {
     const [asked, replied] = [history[i - 1], history[i]]
-    if (asked.role !== 'user' || replied.role !== 'docent' || replied.llmContext?.fallback) continue
+    if (asked.role !== 'user' || replied.role !== 'docent' || replied.offline || replied.llmContext?.fallback) continue
     const answer = replied.text.replace(/\[\[LOAD:[^\]]*\]\]/g, ' ').trim()
     if (asked.text && answer) turns.push({ question: asked.text.slice(0, BUILT_IN_QUESTION_MAX), answer: answer.slice(0, HISTORY_ANSWER_MAX) })
   }
   return turns.slice(-2)
 }
 
+/** One frame of a dataset that the chat loaded is on the globe under an id
+ *  of its own (`loadFrameFromChat` in `main.ts`), with no date. This is
+ *  the dataset it came from, and the frame's date. */
+function onGlobe(turn: OrbitTurn): { id: string; time?: string; frameOf?: Dataset } | null {
+  if (!turn.current) return null
+  const [id, index] = turn.current.id.split('#frame=')
+  if (index === undefined) return { id, time: turn.view?.shownAt }
+  const frameOf = turn.datasets.find(d => d.id === id)
+  return { id, time: (frameOf && resolveFrameQuery(frameOf, index)?.timestamp) ?? undefined, frameOf }
+}
+
 function requestBody(turn: OrbitTurn): Record<string, unknown> {
-  const { view, current } = turn
+  const { view } = turn
+  const shown = onGlobe(turn)
   const offered = turn.history.at(-1)?.actions?.filter(a => a.type === 'load-dataset').at(0)
   return {
     question: turn.question.slice(0, BUILT_IN_QUESTION_MAX),
@@ -107,41 +120,66 @@ function requestBody(turn: OrbitTurn): Record<string, unknown> {
     can: ['offer', 'place', 'time', 'labels', 'unlabel', 'event', ...(analysisAvailability().available ? ['measure'] : [])],
     language: getLocale(),
     level: turn.level,
-    ...(current ? { dataset: current.id } : {}),
-    ...(current && view?.shownAt ? { time: view.shownAt } : {}),
+    ...(shown ? { dataset: shown.id } : {}),
+    ...(shown?.time ? { time: new Date(shown.time).toISOString() } : {}),
     ...(offered?.type === 'load-dataset' ? { offered: offered.datasetId } : {}),
     ...(view ? { view: { latitude: view.center.lat, longitude: view.center.lng, zoom: view.zoom } } : {}),
     ...(view?.volume ? { volume: view.volume } : {}),
   }
 }
 
+/** How far outside a region's box the AI's middle of it may be. */
+const REGION_SLACK_DEG = 5
+
+/** The box for the place it named, unless it put the place somewhere
+ *  else: "Georgia" is a state here and a country there. It may leave the
+ *  coordinates of a place it named at 0. */
+function regionOf({ name, latitude: lat, longitude: lon }: Act): RegionEntry | null {
+  const region = name ? resolveRegion(name) : null
+  if (!region || typeof lat !== 'number' || typeof lon !== 'number' || (lat === 0 && lon === 0)) return region
+  const [west, south, east, north] = region.bounds
+  const span = (east - west + 360) % 360 || 360
+  const along = (lon - west + REGION_SLACK_DEG + 720) % 360
+  const inside = lat >= south - REGION_SLACK_DEG && lat <= north + REGION_SLACK_DEG && along <= span + 2 * REGION_SLACK_DEG
+  return inside ? region : null
+}
+
 /** The reading it asked for, taken here from the frame on screen. Its own
- *  words are never used: they were written before anything was read. */
-function takeReading(act: Act, timeLabel: string | null): { text: string; actions: ChatAction[] } {
+ *  words are never used: they were written before anything was read. The
+ *  value is in the text as well as on the card, since a voice says only
+ *  the text. */
+function takeReading(act: Act, turn: OrbitTurn): { text: string; actions: ChatAction[] } {
+  const timeLabel = turn.timeLabel()
   const name = act.name ?? ''
-  const region = name ? resolveRegion(name)?.name : undefined
+  const region = regionOf(act)?.name
+  const box = region ? ` ${t('chat.orbit.reading.roughBox', { place: region })}` : ''
+  /** Somebody can put another dataset on the globe while the AI thinks. */
+  const moved = (read: { datasetId?: string }): boolean => read.datasetId !== undefined && read.datasetId !== turn.current?.id
+  const missed = { text: t('chat.orbit.missed'), actions: [] }
   const args = region ? { region_name: region } : {}
-  const point = (): ReturnType<typeof executeProbeValue> => executeProbeValue({ lat: act.latitude, lon: act.longitude }, timeLabel)
   const whole = act.how === 'average' || (act.how === 'here' && region)
 
   if (act.how === 'highest' || act.how === 'lowest') {
     // Searching the whole dataset would answer a question nobody asked.
     if (name && !region) return { text: t('chat.orbit.reading.unknownArea', { place: name }), actions: [] }
     const found = executeFindExtremum({ kind: act.how === 'lowest' ? 'min' : 'max', ...args }, timeLabel)
-    return found.ok
-      ? { text: t('chat.orbit.reading.taken'), actions: [...measurementActions(found), ...analysisChip(found.scope)] }
-      : { text: t('chat.orbit.reading.none'), actions: [] }
+    if (moved(found)) return missed
+    if (!found.ok) return { text: t('chat.orbit.reading.none'), actions: [] }
+    const text = t(act.how === 'lowest' ? 'chat.orbit.reading.lowest' : 'chat.orbit.reading.highest', { value: found.valueText ?? '' })
+    return { text: text + box, actions: [...measurementActions(found), ...analysisChip(found.scope)] }
   }
   if (whole && (region || !name)) {
     const mean = executeSummarizeRegion(args, timeLabel)
+    if (moved(mean)) return missed
     if (!mean.ok) return { text: t('chat.orbit.reading.none'), actions: [] }
-    const text = `${t('chat.orbit.reading.average')}${mean.caveat ? ` ${t('chat.orbit.reading.partial')}` : ''}`
-    return { text, actions: [...measurementActions(mean), ...analysisChip(mean.scope)] }
+    const text = `${t('chat.orbit.reading.average', { value: mean.meanText ?? '' })}${mean.caveat ? ` ${t('chat.orbit.reading.partial')}` : ''}`
+    return { text: text + box, actions: [...measurementActions(mean), ...analysisChip(mean.scope)] }
   }
-  const spot = point()
+  const spot = executeProbeValue({ lat: act.latitude, lon: act.longitude }, timeLabel)
+  if (moved(spot)) return missed
   if (!spot.ok || spot.noData) return { text: t('chat.orbit.reading.none'), actions: [] }
   return {
-    text: t(act.how === 'average' ? 'chat.orbit.reading.onePoint' : 'chat.orbit.reading.taken', { place: name }),
+    text: t(act.how === 'average' ? 'chat.orbit.reading.onePoint' : 'chat.orbit.reading.taken', { place: name, value: spot.valueText ?? '' }),
     actions: measurementActions(spot),
   }
 }
@@ -157,7 +195,7 @@ function offer(dataset: Dataset, time: string | undefined): ChatAction[] {
 }
 
 function goTo(act: Act): ChatAction[] {
-  const region = act.name ? resolveRegion(act.name) : null
+  const region = regionOf(act)
   if (region) {
     return [
       { type: 'highlight-region', geojson: boundsToGeoJSON(region.bounds, region.name), label: region.name },
@@ -192,14 +230,20 @@ function toOutcome(reply: Reply & { answer: string }, turn: OrbitTurn): OrbitOut
       actions.push(...goTo(act))
       break
     case 'time':
-      if (act.time) actions.push({ type: 'set-time', isoDate: act.time })
+      if (act.time) {
+        // A single frame is a still picture, so another date is another
+        // frame, behind a button.
+        const from = onGlobe(turn)?.frameOf
+        if (from) text = t('chat.orbit.offer', { title: from.title })
+        actions.push(...(from ? offer(from, act.time) : [{ type: 'set-time' as const, isoDate: act.time }]))
+      }
       break
     case 'labels':
     case 'unlabel':
       actions.push({ type: 'toggle-labels', visible: act.type === 'labels' })
       break
     case 'measure': {
-      const reading = takeReading(act, turn.timeLabel)
+      const reading = takeReading(act, turn)
       text = reading.text
       actions.push(...reading.actions)
       suggestions = 1

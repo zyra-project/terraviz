@@ -99,6 +99,7 @@ function setupDOM(): void {
       <div id="chat-typing" class="hidden"></div>
       <div id="chat-vision-hint" class="chat-vision-hint"></div>
       <button id="chat-vision-toggle" class="chat-vision-btn" aria-pressed="false"></button>
+      <div id="chat-input-limit"></div>
       <textarea id="chat-input" rows="1"></textarea>
       <button id="chat-send"></button>
     </div>
@@ -3011,5 +3012,44 @@ describe('the built-in AI', () => {
     document.getElementById('chat-settings-save')!.click()
     expect(gone('chat-vision-toggle')).toBe(false)
     expect(document.getElementById('chat-input')!.hasAttribute('maxlength')).toBe(false)
+  })
+  it('says when the message box is full, and not before', () => {
+    setupDOM()
+    initChatUI(makeCallbacks())
+    const input = document.getElementById('chat-input') as HTMLTextAreaElement
+    const note = document.getElementById('chat-input-limit')!
+    const type = (text: string): string => {
+      input.value = text
+      input.dispatchEvent(new Event('input'))
+      return note.textContent ?? ''
+    }
+    expect(type('x'.repeat(799))).toBe('')
+    expect(type('x'.repeat(800))).toContain('800')
+    expect(type('x')).toBe('')
+  })
+
+  it('records the model that answers, not one saved for another AI, and keeps an offline answer marked', async () => {
+    const { processMessage } = await import('../services/docentService')
+    localStorage.setItem('sos-docent-config', JSON.stringify({ apiUrl: '/api', model: 'gpt-x', enabled: true }))
+    vi.mocked(processMessage).mockImplementation(async function* () {
+      yield { type: 'delta' as const, text: 'Offline answer.' }
+      yield { type: 'done' as const, fallback: true }
+    })
+    setupDOM()
+    resetTelemetryForTests()
+    setTier('research')
+    try {
+      initChatUI(makeCallbacks())
+      ;(document.getElementById('chat-input') as HTMLTextAreaElement).value = 'hello'
+      document.getElementById('chat-send')!.click()
+      const orbit = () => __peek().flatMap(e => (e.event_type === 'orbit_turn' || e.event_type === 'orbit_interaction' ? [e.model] : []))
+      await until(() => __peek().some(e => e.event_type === 'orbit_turn' && e.turn_role === 'assistant'), 'the end of the turn')
+      expect(new Set(orbit())).toEqual(new Set(['llama-4-scout']))
+      await until(() => (sessionStorage.getItem('sos-docent-chat') ?? '').includes('Offline answer.'), 'the saved chat')
+      expect(sessionStorage.getItem('sos-docent-chat')).toContain('"offline":true')
+    } finally {
+      resetTelemetryForTests()
+      setTier('essential')
+    }
   })
 })

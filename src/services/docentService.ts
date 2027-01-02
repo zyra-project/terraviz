@@ -1560,7 +1560,7 @@ export async function* processMessage(
       current: currentDataset,
       level: cfg.readingLevel,
       view: getMapViewContext?.() ?? null,
-      timeLabel: readCurrentTime(),
+      timeLabel: readCurrentTime,
     })
     if (outcome.kind === 'refused') {
       withdrawOrbit('chat')

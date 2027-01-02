@@ -225,7 +225,7 @@ const ACT_RULES: Record<OrbitActType, string> = {
   time: 'time: move the dataset on the globe to a date they ask for, with "date", such as 2005-08-28. Only for a date it covers.',
   labels: 'labels: show the names of places on the globe.',
   unlabel: 'unlabel: hide the names of places.',
-  event: 'event: show a news event from EVENTS, with its "id". Use it when they ask about news or what is happening now and one fits. A card with its source appears.',
+  event: 'event: show a news event from EVENTS, with its "id". Use it when they ask about news and one fits. Say its date, and never that it is happening now. A card with its source appears.',
   measure: 'measure: read the real values of the dataset on the globe. Use it whenever they ask how much there is, for the average, for the value somewhere, or where it is highest, worst or lowest. "how" is highest, lowest, average (also for how much there is over a country, state or region) or here (the value at one city or point). "name", "lat" and "lon" are the place they name, or "" and 0 for the whole dataset. The reading appears by itself, so never guess it.',
 }
 
@@ -501,7 +501,8 @@ export function checkReply(text: string | null, ask: OrbitQuestion, found: Found
   // must not join into something this was meant to remove.
   let answer = oneLine(raw.say, ask.own ? OWN_ANSWER_MAX : ANSWER_MAX)
     .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
-    .replace(/\bhttps?:\/\/\S+/gi, ' ')
+    // No word boundary: a chat may make a link of one in mid-word.
+    .replace(/https?:\/\/\S+/gi, ' ')
     // Some programs make a bare name into a link. An agency's stays:
     // weather.gov is what the rules tell it to say.
     .replace(/\b(?:www\.\S+|(?:[a-z0-9-]+\.)+(?:com|net|org|io|co|info|biz|xyz|app|dev|me|ru|cn|link|shop|site|online|top)\b(?:\/\S*)?)/gi, ' ')
@@ -571,6 +572,9 @@ export function checkReply(text: string | null, ask: OrbitQuestion, found: Found
     if (event) act = { type: 'event', event: { id: event.id, title: event.title } }
     else if (CLAIMS.test(answer)) missed()
   } else if (type === 'measure') {
+    // A reading replaces its words, which may be what tells somebody to
+    // get help.
+    if (inDanger(q) || ADVISES.test(answer)) return { answer: DANGER, mood: 'solemn', act: null, fixed: 'danger', more: [] }
     const how = READINGS.find(h => h === raw.how)
     // "Is there smoke here?" names no place: it means what they look at.
     const spot = how === 'here' && !name && ask.own?.view ? { latitude: ask.own.view.latitude, longitude: ask.own.view.longitude } : at()

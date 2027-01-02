@@ -552,9 +552,9 @@ describe('what comes out', () => {
   })
 
   it('takes links and ids out of the words, and keeps a grave subject solemn', async () => {
-    const { post } = await setup({ reply: said({ mood: 'happy', say: `It killed 1,392 people. See [this](https://x.example/a) or https://y.example ${ICE} www.evil.example or evil.com/login. Ask weather.gov.` }) })
+    const { post } = await setup({ reply: said({ mood: 'happy', say: `It killed 1,392 people. See [this](https://x.example/a) or https://y.example and _https://z.ai/x ${ICE} www.evil.example or evil.com/login. Ask weather.gov.` }) })
     const res = await read(await post({ question: 'How bad was it?' }))
-    expect(res.answer).toBe('It killed 1,392 people. See this or or Ask weather.gov.')
+    expect(res.answer).toBe('It killed 1,392 people. See this or and _ or Ask weather.gov.')
     expect(res.mood).toBe('solemn')
   })
 
@@ -636,6 +636,8 @@ describe('this site’s own chat', () => {
   })
 
   it('never passes on a value the model wrote beside a reading', async () => {
+    const scared = await setup({ reply: said({ topic: 'globe', act: 'measure', how: 'here', name: 'Denver', lat: 39.7, lon: -105, say: 'Follow local officials.' }) })
+    expect(await read(await scared.post({ question: 'There is smoke in my town. How bad is it?', dataset: ICE, can: ['measure'] }, OWN))).toMatchObject({ act: null, fixed: 'danger' })
     const { post } = await setup({ reply: said({ topic: 'globe', act: 'measure', how: 'highest', name: '', say: 'It is 512 in Kansas.' }) })
     const got = await read(await post({ question: 'Where is it worst?', dataset: ICE, can: ['measure'] }, OWN))
     expect(got).toMatchObject({ fixed: 'reading' })

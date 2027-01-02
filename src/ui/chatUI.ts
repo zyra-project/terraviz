@@ -29,6 +29,7 @@ import { setLogLevel, logger } from '../utils/logger'
 import { isMobile } from '../utils/deviceCapability'
 import { emit, startDwell, type DwellHandle } from '../analytics'
 import { enMessages, t, getLocale, type MessageKey } from '../i18n'
+import { formatNumber } from '../i18n/format'
 import { resolveSttEngine, resolveTtsEngine, resolveStreamingSttEngine, voiceSupportForLocale, splitIntoSpokenChunks, baseLanguage, listVoiceLanguageOptions, type SttSession, type TtsEngine } from '../services/voiceService'
 import { HandsFreeController, isWakeWordConfigured } from './voiceHandsFree'
 import { confirmVoiceNotice, closeVoiceNotice, hasSeenVoiceNotice, isVoiceNoticeOpen, noticeEngineFor, type VoiceNoticeEngine, type VoiceNoticeMode } from './voiceNotice'
@@ -939,6 +940,7 @@ function wireEvents(): void {
     input.addEventListener('input', () => {
       input.style.height = 'auto'
       input.style.height = Math.min(input.scrollHeight, 96) + 'px'
+      syncInputLimit()
     })
   }
 
@@ -1004,6 +1006,7 @@ function syncForBuiltInAi(apiUrl: string, formOnly = false): void {
   const input = document.getElementById('chat-input') as HTMLTextAreaElement | null
   if (builtIn) input?.setAttribute('maxlength', String(BUILT_IN_QUESTION_MAX))
   else input?.removeAttribute('maxlength')
+  syncInputLimit()
 }
 
 /** Sync all vision-related UI elements with the given state. */
@@ -1143,9 +1146,27 @@ function setVoiceAudioFocus(active: boolean): void {
 function fillVoiceInput(text: string): void {
   const input = document.getElementById('chat-input') as HTMLTextAreaElement | null
   if (!input) return
-  input.value = text
+  input.value = withinLimit(text)
   input.style.height = 'auto'
   input.style.height = Math.min(input.scrollHeight, 96) + 'px'
+  syncInputLimit()
+}
+
+/** `maxlength` holds what is typed or pasted, and not what a script
+ *  writes, such as speech turned into text. */
+function withinLimit(text: string): string {
+  return isBuiltInAi(loadConfig().apiUrl) ? text.slice(0, BUILT_IN_QUESTION_MAX) : text
+}
+
+/** Say that the message box is full, which may have cut what was pasted
+ *  or said. */
+function syncInputLimit(): void {
+  const input = document.getElementById('chat-input') as HTMLTextAreaElement | null
+  const note = document.getElementById('chat-input-limit')
+  if (!input || !note) return
+  const full = input.maxLength > 0 && input.value.length >= input.maxLength
+  const text = full ? t('chat.input.full', { max: formatNumber(input.maxLength) }) : ''
+  if (note.textContent !== text) note.textContent = text
 }
 
 /** Why the hands-free controller is being re-synced. */
@@ -1439,9 +1460,7 @@ function startListening(): void {
     // Fill the input live so the user sees what's being heard and
     // can edit before it sends (conversational repair, §9.2).
     onResult: (result) => {
-      input.value = result.transcript
-      input.style.height = 'auto'
-      input.style.height = Math.min(input.scrollHeight, 96) + 'px'
+      fillVoiceInput(result.transcript)
       if (result.isFinal) sawFinal = true
     },
     onError: (err) => {
@@ -2079,6 +2098,7 @@ async function handleSend(): Promise<void> {
   }
   messages.push(userMsg)
   input.value = ''
+  syncInputLimit()
   input.style.height = 'auto'
   renderMessages()
   scrollToBottom()
@@ -2285,6 +2305,7 @@ async function handleSend(): Promise<void> {
             configurable: true,
             enumerable: false,
           })
+          if (chunk.fallback) docentMsg.offline = true
           // Replace <<LOAD:...>> markers with inline placeholders so buttons
           // render at the original location in the text, not grouped at the bottom.
           if (docentMsg.text) {
@@ -3187,14 +3208,20 @@ function dismissDatasetPrompt(): void {
   if (el) el.classList.add('hidden')
 }
 
-/** Show the typing indicator in the chat panel. */
+let thinkingTimer: ReturnType<typeof setTimeout> | undefined
+
+/** Show the typing indicator in the chat panel. Its dots say nothing to a
+ *  screen reader, so a wait of more than a moment is announced. */
 function showTyping(): void {
+  clearTimeout(thinkingTimer)
+  thinkingTimer = setTimeout(() => callbacks?.announce(t('chat.announce.thinking')), 1500)
   const el = document.getElementById('chat-typing')
   if (el) el.classList.remove('hidden')
 }
 
 /** Hide the typing indicator. */
 function hideTyping(): void {
+  clearTimeout(thinkingTimer)
   const el = document.getElementById('chat-typing')
   if (el) el.classList.add('hidden')
 }

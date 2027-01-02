@@ -22,7 +22,7 @@ const LEVELS = {
   'young-learner': { length: 70, style: ' Write for a curious 10-year-old: short sentences and everyday words, and explain any science word you need.' },
   general: { length: 100, style: '' },
   'in-depth': { length: 150, style: ' Write for a curious adult: say how and why it happens, and explain each technical term the first time.' },
-  expert: { length: 150, style: ' Write for a scientist: use exact terms without explaining them, and say what the data can and cannot show.' },
+  expert: { length: 150, style: ' Write for a scientist: use exact terms without explaining them, and say what the data can and cannot show only where its description or notice says so.' },
 } as const
 type Level = keyof typeof LEVELS
 
@@ -59,7 +59,7 @@ export function parseOwn(body: Record<string, unknown>): OwnContext {
     language: languageName(body.language),
     level: typeof body.level === 'string' && Object.hasOwn(LEVELS, body.level) ? (body.level as Level) : 'general',
     view: Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180 && zoom >= 0 && zoom <= 30 ? { latitude, longitude, zoom } : null,
-    volume: numbers.every(key => Number.isFinite(num(volume[key])))
+    volume: numbers.every(key => Math.abs(num(volume[key])) <= 1e7)
       ? ({ ...Object.fromEntries(numbers.map(key => [key, volume[key]])), lifted: volume.lifted === true } as unknown as MapViewVolume)
       : null,
   }

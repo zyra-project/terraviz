@@ -362,18 +362,27 @@ leaving your device, by the nature of how AI models work.
 
 ### Where your messages go
 
-- **By default**, messages go to a Cloudflare Workers AI model, via
-  a small service we run on Cloudflare. Workers AI is
+- **By default on the web**, messages go to a Cloudflare Workers AI
+  model, via a small service we run on Cloudflare. Workers AI is
   Cloudflare's own hosted-models offering; messages are processed
   only to generate the reply and are not used to train Cloudflare's
   models. Cloudflare's published policy applies in addition to this
-  one
+  one. The desktop app calls no AI until you configure one
 - **If you configure a different provider** under Orbit settings
   (for example, OpenAI, Ollama running on your own computer, or a
-  self-hosted endpoint), messages go directly to that provider. Our
-  service does not answer them, and their privacy policy governs what
-  happens to those messages. Terraviz has no visibility
-  into the contents
+  self-hosted endpoint), messages go directly to that provider, which
+  writes the answers, and their privacy policy governs what happens to
+  those messages. That provider also gets the edges of your view and the
+  countries and oceans in it, readings from the data on the globe, a
+  shortened form of older messages, and the picture of a dataset's
+  legend when you load one that has no written description. With Vision
+  Mode on it also gets a picture of the globe, and the last place you
+  pointed at with its value
+- **Finding datasets, with a different provider.** The app also sends
+  your message, or search words that provider picks from it, to our
+  search service, which passes them to Cloudflare Workers AI to find
+  datasets that match. We do not store the text. For a minute we keep the
+  results, under a code made from the words
 - **We do not keep a copy** of your Orbit messages on our servers.
   Our service passes the question to the AI, sends back the answer, and
   stores neither
@@ -568,6 +577,8 @@ improve the AI docent. Specifically, a rating submits:
   whether Vision Mode was on
 - The dataset that was loaded when you rated, and the turn number
   in the conversation
+- Which datasets you loaded from that reply, whether the built-in
+  offline helper wrote it, and whether older messages were shortened
 - Any free-text comment you optionally add, and any tags you select
 - A message ID so that if you change your rating later, we update
   the existing record instead of creating a duplicate
@@ -603,7 +614,8 @@ Everything we store runs on **Cloudflare**:
   message to the AI model that generates the reply and sends the
   reply back. It does not log or store message contents. If
   you configure a different AI provider in Orbit settings, messages
-  bypass it entirely and go directly to that provider
+  go directly to that provider instead, and our search service gets the
+  words used to find datasets (section 4)
 - **Questions from other places** that this site lets use its Orbit:
   the same path to Workers AI, with no copy of the question or the
   answer kept. Cloudflare D1 holds two counts per place per day
@@ -727,8 +739,9 @@ profiles, or sell to third parties.
   someone you trust can build the app with the compile-time
   telemetry flag disabled. Those builds emit nothing
 - **Use Orbit with a self-hosted AI** (for example, Ollama on your
-  own computer) so chat messages never leave your network. Configure
-  this under Orbit settings. (If you speak your messages, the voice
+  own computer) so the AI that answers you is your own. Your message, or
+  words from it, still goes to our search service to find datasets
+  (section 4). Configure this under Orbit settings. (If you speak your messages, the voice
   engine hears them first; see section 4)
 - **Choose where your voice goes, or don't use it.** Type instead of
   speaking, keep **Hands-free** set to Off, and pick the **Voice

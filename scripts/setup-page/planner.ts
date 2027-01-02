@@ -359,7 +359,7 @@ ${PLAN_LOGIC}
     body.appendChild(el('h4', H, 'What you will set up'));
     if (!plan.requirements.length) {
       body.appendChild(el('p', 'margin:0;font-size:13px;color:var(--tv-text-muted)',
-        'Nothing beyond a viewer node: Phases 0 to 5, the five Tier 1 bindings in Phase 8, the checks in Phase 10, and a CSP before you go public (Phase 13).'));
+        'Nothing beyond a viewer node: Phases 0 to 5, the six Tier 1 bindings in Phase 8, the checks in Phase 10, and a CSP before you go public (Phase 13).'));
     } else {
       body.appendChild(list(plan.requirements.map(function (r) {
         return function (li) {

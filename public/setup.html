@@ -607,7 +607,7 @@ code{overflow-wrap:anywhere}
         <span style="font:500 12px/1 var(--tv-font-mono);color:var(--tv-text-dim)">$0</span>
       </div>
       <div style="margin:0 0 14px">
-        <div style="font:600 13.5px/1.4 var(--tv-font-sans);color:var(--tv-text);margin:0 0 5px">Orbit throttles after ~200 conversations a day</div>
+        <div style="font:600 13.5px/1.4 var(--tv-font-sans);color:var(--tv-text);margin:0 0 5px">Orbit throttles after about 130 to 150 questions a day</div>
         <p style="margin:0;font-size:13px;line-height:1.55;color:var(--tv-text-muted);text-wrap:pretty">Workers AI gives you 10,000 Neurons daily and a docent turn costs about 50. Past that the chat panel shows a &quot;Reduced functionality&quot; badge and the quota resets overnight. This is the one ceiling you cannot buy past without upgrading.</p>
       </div>
       <div style="margin:0 0 14px">
@@ -642,7 +642,7 @@ code{overflow-wrap:anywhere}
   <div style="display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px;margin:0 0 16px">
     <button data-ai="workers" style="text-align:left;cursor:pointer;border-radius:6px;padding:18px 20px;font-family:var(--tv-font-sans)">
       <div style="font:600 14px/1.3 var(--tv-font-sans);color:var(--tv-text);margin:0 0 6px">Cloudflare Workers AI</div>
-      <p style="margin:0;font-size:13px;line-height:1.55;color:var(--tv-text-muted);text-wrap:pretty">Nothing to run or maintain — the <code style="font-family:var(--tv-font-mono);font-size:.92em;background:var(--tv-surface-3);padding:1px 5px;border-radius:3px">AI</code> binding is all it needs. <span data-when="free">Throttles after roughly 200 conversations a day on the free plan.</span><span data-when="paid">Included in your $5.</span></p>
+      <p style="margin:0;font-size:13px;line-height:1.55;color:var(--tv-text-muted);text-wrap:pretty">Nothing to run or maintain — the <code style="font-family:var(--tv-font-mono);font-size:.92em;background:var(--tv-surface-3);padding:1px 5px;border-radius:3px">AI</code> binding is all it needs. <span data-when="free">Throttles after about 130 to 150 questions a day on the free plan.</span><span data-when="paid">Included in your $5.</span></p>
     </button>
     <button data-ai="local" style="text-align:left;cursor:pointer;border-radius:6px;padding:18px 20px;font-family:var(--tv-font-sans)">
       <div style="font:600 14px/1.3 var(--tv-font-sans);color:var(--tv-text);margin:0 0 6px">A model you run yourself</div>
@@ -766,7 +766,7 @@ npm install</div><p style="margin:0 0 6px;padding-inline-start:20px;font:400 12.
         <span style="font:600 13.5px/1.4 var(--tv-font-sans);color:var(--tv-text)">4. Enable Workers Paid ($5/month)</span>
         <span title="Nothing will warn you if you skip this one." style="flex:none;background:var(--tv-warn-bg);color:var(--tv-warn);border:1px solid var(--tv-warn-border);border-radius:999px;padding:2px 8px;font:600 9px/1.5 var(--tv-font-sans);letter-spacing:.07em;text-transform:uppercase">on you</span>
       </div>
-      <div style="font-size:13px;line-height:1.5;color:var(--tv-text-muted);text-wrap:pretty">Optional — every product this node binds has a Workers Free allocation, so a free-plan account installs and runs. What you buy is headroom. Workers AI stops at 10,000 Neurons a day, roughly 200 Orbit turns, and that ceiling cannot be raised without upgrading. It fails soft, which is worse than failing loudly: Orbit quietly degrades to its keyword engine mid-demo. Pages Functions are capped too, at 100,000 requests a day for the account: every page view, API call and map tile counts, and Paid removes the limit.</div>
+      <div style="font-size:13px;line-height:1.5;color:var(--tv-text-muted);text-wrap:pretty">Optional — every product this node binds has a Workers Free allocation, so a free-plan account installs and runs. What you buy is headroom. Workers AI stops at 10,000 Neurons a day, about 130 to 150 Orbit questions, and that ceiling cannot be raised without upgrading. It fails soft, which is worse than failing loudly: Orbit quietly degrades to its keyword engine mid-demo. Pages Functions are capped too, at 100,000 requests a day for the account: every page view, API call and map tile counts, and Paid removes the limit.</div>
       <details style="margin:5px 0 0">
       <summary style="cursor:pointer;font:500 12px/1.4 var(--tv-font-sans);color:var(--tv-accent);list-style:none">How to do this ▸</summary>
       <div style="margin:8px 0 0"><div style="display:flex;gap:8px;margin:0 0 6px"><span aria-hidden="true" style="flex:none;color:var(--tv-accent)">→</span><span style="font:400 13px/1.55 var(--tv-font-sans);color:var(--tv-text-muted);text-wrap:pretty">Open Workers &amp; Pages, go to Plans, and subscribe to Workers Paid.</span></div><p style="margin:0 0 6px;padding-inline-start:20px;font:400 12.5px/1.55 var(--tv-font-sans);color:var(--tv-text-dim);text-wrap:pretty">Billing is per account, not per project. One subscription covers every node you run on this account.</p></div>
@@ -781,7 +781,7 @@ npm install</div><p style="margin:0 0 6px;padding-inline-start:20px;font:400 12.
         <span style="font:600 13.5px/1.4 var(--tv-font-sans);color:var(--tv-text-dim)">4. Workers Paid ($5/month) — you chose the free plan</span>
         <span style="flex:none;background:var(--tv-surface-3);color:var(--tv-text-dim);border:1px solid var(--tv-border);border-radius:999px;padding:2px 8px;font:600 9px/1.5 var(--tv-font-sans);letter-spacing:.07em;text-transform:uppercase">your choice</span>
       </div>
-      <div style="font-size:13px;line-height:1.5;color:var(--tv-text-dim);text-wrap:pretty">Nothing to do. Every resource in this install still gets created — you just have a smaller daily allowance of each. Orbit throttles after roughly 200 conversations a day, and that is the ceiling you cannot buy past. <a href="#cost">Change plan</a></div>
+      <div style="font-size:13px;line-height:1.5;color:var(--tv-text-dim);text-wrap:pretty">Nothing to do. Every resource in this install still gets created — you just have a smaller daily allowance of each. Orbit throttles after about 130 to 150 questions a day, and that is the ceiling you cannot buy past. <a href="#cost">Change plan</a></div>
     </div>
   </div></div>
   <div style="display:flex;gap:10px;align-items:flex-start">
@@ -2225,7 +2225,7 @@ npm run terraviz -- import-snapshot \
     </div>
     <div style="background:var(--tv-surface-2);border:1px solid var(--tv-border);border-radius:8px;padding:16px 18px">
       <div style="font:500 14px/1.4 var(--tv-font-mono);color:var(--tv-error);margin:0 0 6px">Orbit stops showing dataset chips after working briefly</div>
-      <p style="margin:0;font-size:13.5px;line-height:1.55;color:var(--tv-text-muted);text-wrap:pretty">Free-tier neuron exhaustion, not a fault. The chat panel shows a reduced-functionality badge and quota resets daily. A docent turn burns roughly 50 neurons, so about 200 turns a day exhausts the free ceiling — sustained use needs Workers Paid.</p>
+      <p style="margin:0;font-size:13.5px;line-height:1.55;color:var(--tv-text-muted);text-wrap:pretty">Free-tier neuron exhaustion, not a fault. The chat panel shows a reduced-functionality badge and quota resets daily. A question to Orbit burns about 65 to 75 neurons, so 130 to 150 a day exhausts the free ceiling — sustained use needs Workers Paid.</p>
     </div>
     <div style="background:var(--tv-surface-2);border:1px solid var(--tv-border);border-radius:8px;padding:16px 18px">
       <div style="font:500 14px/1.4 var(--tv-font-mono);color:var(--tv-error);margin:0 0 6px">verify-deploy SKIPs the publisher checks</div>
@@ -2982,7 +2982,7 @@ function tvpCommand(features, tier, viewerSteps) {
     body.appendChild(el('h4', H, 'What you will set up'));
     if (!plan.requirements.length) {
       body.appendChild(el('p', 'margin:0;font-size:13px;color:var(--tv-text-muted)',
-        'Nothing beyond a viewer node: Phases 0 to 5, the five Tier 1 bindings in Phase 8, the checks in Phase 10, and a CSP before you go public (Phase 13).'));
+        'Nothing beyond a viewer node: Phases 0 to 5, the six Tier 1 bindings in Phase 8, the checks in Phase 10, and a CSP before you go public (Phase 13).'));
     } else {
       body.appendChild(list(plan.requirements.map(function (r) {
         return function (li) {

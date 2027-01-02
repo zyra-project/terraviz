@@ -81,7 +81,7 @@ import { makeRateLimiter } from '../../_lib/client-rate-key'
 import { readBounded } from '../../_lib/read-bounded'
 import { extractModelText } from '../../_lib/workers-ai-text'
 import { isWorkersAiQuotaError } from '../../_lib/workers-ai-error'
-import { chargeDay, refundDay } from '../../_lib/chat-daily-cap'
+import { chargeDay, settleDay } from '../../_lib/chat-daily-cap'
 import { isOwnPage } from '../../_lib/own-page'
 import { getEffectiveFeatures } from '../_lib/node-settings-store'
 import { listPublicEvents } from '../_lib/events-store'
@@ -332,7 +332,7 @@ export const onRequestPost: PagesFunction<CatalogEnv> = async context => {
     // Never a blank and a dataset for somebody who may be in danger.
     if (inDanger(ask.question)) return respond(200, { answer: DANGER, mood: 'solemn', act: null, suggestions: [], fallback: null, fixed: 'danger' }, cors)
     const matches = found.length > 0 ? found : byWords(2)
-    return respond(200, { answer: null, mood: 'plain', act: null, suggestions: matches.slice(0, 2).map(sent), fallback: why }, cors)
+    return respond(200, { answer: null, mood: 'plain', act: null, suggestions: matches.slice(0, 2).map(sent), fallback: why, fixed: null }, cors)
   }
 
   const ai = env.AI
@@ -413,7 +413,7 @@ export const onRequestPost: PagesFunction<CatalogEnv> = async context => {
       }
     }
     // If this fails the hold stays spent, which errs toward stopping.
-    await (own ? refundDay(env, address, ORBIT_ASK_HOLD - used, now) : settleBudget(db, place.id, today, used)).catch(() => {})
+    await (own ? settleDay(env, address, used - ORBIT_ASK_HOLD, now) : settleBudget(db, place.id, today, used)).catch(() => {})
     return reply
   }
   // A visitor who closes the page ends the request, and with it a hold

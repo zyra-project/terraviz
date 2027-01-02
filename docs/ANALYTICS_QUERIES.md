@@ -1244,6 +1244,9 @@ ORDER BY occurrences DESC
 > Local-engine fallback answers are still `stop` and still counted,
 > under the configured model, with any failed LLM attempt in their
 > duration; `orbit_interaction` has no field to separate them.
+> Since January 2027 the built-in AI is always `llama-4-scout`, whatever
+> model a visitor had saved, so that name's count rises then with no
+> change in use.
 
 ```sql
 SELECT

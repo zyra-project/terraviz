@@ -410,7 +410,7 @@ with a bare `10000: Authentication error`.
 | Requirement | Why | Automatable? |
 |---|---|---|
 | Cloudflare account | Everything runs here. | No — sign up by hand |
-| **Workers Paid ($5/mo)** | Workers AI is capped at 10,000 Neurons/day on the free plan — roughly 200 Orbit turns — and you cannot exceed that without upgrading. Orbit then degrades to its local keyword engine mid-demo. | No — billing UI |
+| **Workers Paid ($5/mo)** | Workers AI is capped at 10,000 Neurons/day on the free plan — roughly 130 to 150 Orbit questions — and you cannot exceed that without upgrading. Orbit then degrades to its local keyword engine mid-demo. | No — billing UI |
 | A domain on **Cloudflare DNS** | For `W2`. Moving DNS to Cloudflare is free; you change nameservers at your registrar. Registering a new domain through Cloudflare also works. | No — registrar action |
 | **A GitHub account** | This guide assumes GitHub throughout, and the automation needs it: you fork on GitHub, and video transcode fires a `repository_dispatch` at a GitHub Actions workflow in your own repo. Cloudflare Pages itself can build from any Git remote, or from Direct Upload — but nothing here is written or tested for another host. | No — sign up by hand |
 | **Somewhere to keep secrets** | Four values in this guide are shown **exactly once** and cannot be read back: `W11`, `W15`, `W20b`, `W22`. A password manager is enough; a text file you will lose is not. | No — before you start |
@@ -654,7 +654,8 @@ The practical reading: Orbit is the reason to pay $5. Roughly 130
 to 150 questions a day use up the Neuron allocation, and a kiosk in a
 museum lobby can pass that in a day. One address is also held to
 5,000 a day on either plan, so raise `ORBIT_ADDRESS_DAILY_NEURONS` for a
-kiosk. Workers requests are the
+kiosk. Orbit also holds one address to about 20 questions a minute and
+120 an hour, which no setting changes. Workers requests are the
 one other ceiling worth watching. Everything else on this list either
 has room to spare at node scale, or is billed the same whichever plan
 you are on.
@@ -1126,7 +1127,7 @@ hand in the dashboard and then adopted by setup needs nothing more.
 ---
 
 **Tier 1 operators stop here** — jump to Phase 8, wire only the
-five bindings marked *Tier 1* in the table, redeploy, and run the
+six bindings marked *Tier 1* in the table, redeploy, and run the
 Phase 10 smoke tests. Phases 6, 7, 9, 11 and 12 are publisher-node
 concerns.
 
@@ -1510,12 +1511,12 @@ Everything referenced below now exists. Pages → your project →
 | Variable name | Type | Value | Tier 1? | Without it |
 |---|---|---|---|---|
 | `FEEDBACK_DB` | D1 | `sphere-feedback` (`W4`) | ✅ | In-app feedback form 500s |
-| `CATALOG_DB` | D1 | `sphere-feedback` (`W4`) | | Everything in Tier 2 |
+| `CATALOG_DB` | D1 | `sphere-feedback` (`W4`) | ✅ | Orbit answers only from its local engine, and nothing in Tier 2 works. Needs the migrations |
 | `ANALYTICS` | Analytics Engine | dataset `W9` | ✅ | `/api/ingest` returns 204 and drops the write |
 | `TELEMETRY_KILL_SWITCH` | KV | `W5` | ✅ | Fails **open** — ingest keeps working, you just lose the kill lever |
 | `CATALOG_KV` | KV | `W6` | | `/api/v1/catalog` burns ~5 D1 reads per browse-page load |
 | `CATALOG_R2` | R2 | `terraviz-assets` (`W7`) | | Asset uploads and feedback screenshots |
-| `AI` | Workers AI | *(no value)* | ✅ | `/api/v1/search` returns **200** with `{ degraded: 'unconfigured' }` and a `Warning` header — the route never 5xxs for a missing binding. Orbit's `[RELEVANT DATASETS]` block stays empty and chips fall back to the local engine |
+| `AI` | Workers AI | *(no value)* | ✅ | `/api/v1/search` returns **200** with `{ degraded: 'unconfigured' }` and a `Warning` header — the route never 5xxs for a missing binding. Orbit answers only from its local engine |
 | `CATALOG_VECTORIZE` | Vectorize | `terraviz-datasets` (`W8`) | | Semantic search returns empty |
 
 ## 8.2 Plaintext variables
@@ -1793,8 +1794,9 @@ answer: you already did.
 
 **Default — Cloudflare Workers AI. Nothing to configure.**
 `functions/api/v1/orbit/ask.ts` calls the `AI` binding from Phase 8
-and writes Orbit's instructions itself, so a visitor's browser sends
-only a question and what is on the globe. `functions/api/models.ts`
+and writes Orbit's instructions itself. A visitor's browser sends the
+question, up to two earlier turns, the language and reading level, and
+what is on the globe and in view, and never instructions. `functions/api/models.ts`
 backs the "Test Connection" button. No API key reaches the browser.
 The model is the `MODEL` constant in `ask.ts`; visitors cannot pick
 another. [`ORBIT_EVERYWHERE_PLAN.md`](ORBIT_EVERYWHERE_PLAN.md) has
@@ -2748,7 +2750,7 @@ is [`scripts/lib/expected-bindings.ts`](../scripts/lib/expected-bindings.ts).
 | `YOUTUBE_API_KEY` | secret | 14.5 | YouTube suggestions |
 | `KILL_VOICE` | plaintext | 14.5 | Stops the Cloud voice engine, not the browser's |
 | `ORBIT_ADDRESS_DAILY_NEURONS` | plaintext | — | How much Workers AI one visitor's address can spend on Orbit's chat in a day. The default is 5000, about 65 to 75 questions. Raise it if many people share one address, as in a school or a museum. `0` turns the cap off |
-| `LEGEND_PROXY_HOSTS` | plaintext | — | Extra hosts `/api/legend` may fetch legends from: comma-separated exact hostnames, HTTPS only. Needed only for legends hosted outside the SOS CDN and your R2 public base; without it, Orbit doesn't describe those legends. List only hosts you control: a shared host admits everyone's files on it |
+| `LEGEND_PROXY_HOSTS` | plaintext | — | Extra hosts `/api/legend` may fetch legends from: comma-separated exact hostnames, HTTPS only. Needed only for legends hosted outside the SOS CDN and your R2 public base; without it, an AI that a visitor connects can't read those legends. The built-in Orbit goes by the publisher's own description of the legend instead. List only hosts you control: a shared host admits everyone's files on it |
 | `FEEDBACK_ADMIN_TOKEN` | secret | 6.4 | Bearer fallback for legacy admin routes |
 | `CATALOG_R2_BUCKET` | plaintext | 8.2 | Bucket name for the S3-API paths; must match `CATALOG_R2` |
 | `VIDEO_PROXY_BASE` | plaintext | Ref. C | Server-side resolution of legacy `vimeo:` refs |
@@ -3189,7 +3191,8 @@ day.
 
 If it happens to one place only, that address may have spent its daily
 share. Everyone in a school or museum usually shares one address. Raise
-`ORBIT_ADDRESS_DAILY_NEURONS` for them.
+`ORBIT_ADDRESS_DAILY_NEURONS` for them. Orbit also holds one address to
+about 20 questions a minute and 120 an hour, which no setting changes.
 
 ### Zip-download shows "size unknown"
 R2 CORS. No console error means the request succeeded but
