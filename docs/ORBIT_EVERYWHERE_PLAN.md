@@ -75,13 +75,15 @@ can do and gets back at most one thing to do. In return it must:
 
 - show `answer` as text, never as markup;
 - show a dataset's `notice` with the data, when one comes with it;
+- show its legend, when it has one, since Orbit sends visitors to it;
 - do something useful when `answer` is null, such as show `suggestions`,
   and never leave someone who may be in danger with a blank;
 - say that questions go to an AI service;
 - slow down its own visitors, and send no name, address or account.
 
 A place can also send `time`, the moment its dataset is showing, so
-Orbit can answer "what date is this?".
+Orbit can answer "what date is this?". Without it, Orbit says which dates
+the dataset covers.
 
 The reply only ever grows by adding. A place reads a mood it does not
 know as `plain` and an act it does not know as none, so a script that
@@ -183,7 +185,9 @@ time:
 So the model is never asked to read one here:
 
 - A dataset with a `color_scale` is described from its numbers, in the
-  publisher's units.
+  units its color bar shows. The top color is "157 and above", since the
+  video holds no higher value, and clear is "below 10, or no data", so a
+  clear place is never called safe.
 - With only a picture, the model is told that it does not know, and sends
   the visitor to the legend.
 
@@ -199,11 +203,12 @@ Two things came out of asking the real model. Written as "0.64 to 1.3:
 yellow", it gave yellow the range after it; written color first, all 11
 color questions were right. And it says what it sees on a globe it cannot
 see ("I see California as gold to yellow"). The prompt has an example
-against that. `checkReply` also drops a sentence that gives a place on
-the map a color, when the question is about that place and named none. It
-keeps the rest, which may be advice to someone in danger or the legend
-itself, and adds that it can't see the globe. It reads English only and knows a place by
-its capital letter, so a made-up color can still get through ("what color
+against that. When the question is about a place and named no color,
+`checkReply` also looks for a sentence that gives that place one. If it
+finds one, it keeps only advice, cautions and what the legend says, adds
+that it can't see the globe's colors, and points to official warnings when
+the subject is a hazard and to the dataset's notice when it has one. It
+reads English only and knows a place by its capital letter, so a made-up color can still get through ("what color
 is texas"), and so can a made-up value with no color in it ("warmest in
 the Pacific, about 90 degrees").
 

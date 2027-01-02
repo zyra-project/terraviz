@@ -23,7 +23,8 @@ For places that ask this node's Orbit (`POST /api/v1/orbit/ask`):
 - For a dataset with a `color_scale`, Orbit answers from its numbers. For
   a legend that is only a picture it says it can't tell, and points to
   the picture.
-- A place can send `time`, the moment its dataset is showing.
+- A place can send `time`, the moment its dataset is showing. It should
+  also show the dataset's legend, since Orbit sends visitors to it.
 - It is told, and mostly held, not to claim to see colors on a globe it
   can't see, and it no longer turns away "What does this dataset show?".
 

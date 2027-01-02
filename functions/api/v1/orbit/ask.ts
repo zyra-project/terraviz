@@ -17,7 +17,8 @@
  *   - `dataset`: the id on the globe now. `offered`: the id in the last
  *     `offer`, so "yes" can load it.
  *   - `time`: the moment that dataset is showing, in UTC, as `2005-08-28`
- *     or `2005-08-28T12:00:00Z`. Ignored without a `dataset`.
+ *     or `2005-08-28T12:00:00Z`. Used only with a `dataset`, but
+ *     refused when it is not a date.
  *   - `history`: up to two earlier `{ question, answer }`, oldest first.
  *   - `can`: what this globe can do, from `offer load face north south
  *     earth spin still play pause`. Left out, `offer` and `load`. An act
@@ -336,7 +337,7 @@ export const onRequestPost: PagesFunction<CatalogEnv> = async context => {
       const usage = ((result as { usage?: unknown })?.usage ?? {}) as { prompt_tokens?: number; completion_tokens?: number }
       const cost = (usage.prompt_tokens ?? NaN) * NEURONS_IN + (usage.completion_tokens ?? NaN) * NEURONS_OUT + NEURONS_SEARCH
       if (cost >= 0) used = cost
-      reply = checkReply(extractModelText(result), ask, choices)
+      reply = checkReply(extractModelText(result), ask, choices, Boolean(on && serializeDataNotice(on.row)))
     } catch (err) {
       if (isWorkersAiQuotaError(err)) {
         why = 'quota_exhausted'

@@ -264,7 +264,7 @@ describe('what goes in', () => {
       return /^LEGEND: (.*)$/m.exec(promptOf(run)[0].content)?.[1]
     }
     const scale = JSON.stringify({ vmin: 0, vmax: 9, units: 'km', stops: [{ t: 0, rgba: [255, 0, 0, 255] }, { t: 1, rgba: [255, 0, 0, 255] }] })
-    expect(await legend(`color_scale = '${scale}'`)).toBe('What each color means, in km. red: 0 to 9.')
+    expect(await legend(`color_scale = '${scale}'`)).toBe('What each color means, in km. red: 0 to 9. The lowest color can also mean no data.')
     expect(await legend("legend_ref = 'https://x.example/legend.png'")).toMatch(/^you have not read it/)
     expect(await legend(null)).toMatch(/^there is none to go by/)
     expect(await legend(null, '')).toMatch(/no dataset is showing/)
@@ -276,8 +276,9 @@ describe('what goes in', () => {
       await post({ question: 'What date is this?', ...body })
       return promptOf(run)[0].content
     }
-    expect(await prompt({ dataset: ICE, time: '2005-08-28T12:00:00Z' })).toContain('it is showing now is 2005-08-28 12:00 UTC,')
-    expect(await prompt({ dataset: ICE, time: '2005-08-28' })).toContain('it is showing now is 2005-08-28,')
+    expect(await prompt({ dataset: ICE, time: '2005-08-28T12:00:00Z' })).toContain('The globe is showing 2005-08-28 12:00 UTC,')
+    expect(await prompt({ dataset: ICE, time: '2005-08-28' })).toContain('The globe is showing 2005-08-28,')
+    expect(await prompt({ dataset: ICE, time: '2005-08-28' })).not.toContain("can't tell which date")
     expect(await prompt({ time: '2005-08-28' })).not.toContain('2005-08-28')
   })
 
@@ -467,6 +468,9 @@ describe('what comes out', () => {
     ['How dry is Texas now?', 'Texas is dark red. That means exceptional drought.'],
     ['What color is California?', 'If you look at California, it is gold to yellow.'],
     ['What color is Texas?', 'Dark red.'],
+    ['How dry is Texas now?', 'Texas is dark red. Therefore it is in exceptional drought.'],
+    ['How dry is Texas now?', 'Texas has gone dark red.'],
+    ['What color is St. Louis?', 'St. Louis is red. Ask me more.'],
     ['What color is Texas?', 'On the map, most of the state appears in dark red.'],
     ['What color is it here?', 'Your area is green.'],
   ])('never says it can see a color on the globe: %s', async (question, say) => {
@@ -484,6 +488,12 @@ describe('what comes out', () => {
     ['What is this map of the Arctic?', 'Arctic sea ice, with white for the thickest ice and blue for open water.'],
     ['Cool. The map is pretty, how do I read it?', 'The blue areas are cold water and the red areas are warm.'],
     ['How big is Greenland?', 'Greenland is white with ice, about 2.2 million square kilometers.'],
+    ['How bad is the flood in Houston now?', 'Houston is dark blue, so move to higher ground now.'],
+    ['What about fire danger in California now?', 'California is under a red flag warning. It means do not light fires outside.'],
+    ['Is the water in Toledo safe now?', 'The water near Toledo is green with toxic algae. It can make you sick, so do not drink it.'],
+    ['What color is the warmest water in the Pacific?', 'The warmest water is dark red.'],
+    ['What color means cold in the Arctic?', 'Cold is blue.'],
+    ['What color is Mars?', 'Mars is red because of rusty iron in its soil.'],
     ['What color is drought in Texas?', 'Dark red means exceptional drought.'],
     ['Why is the Pacific Orange on this map?', 'The Pacific is orange because the water is about 73 degrees.'],
     ['How do I read this map in the Arctic?', 'Blue means low sea ice concentration; white means high concentration.'],
@@ -497,16 +507,25 @@ describe('what comes out', () => {
     expect((await read(await post({ question, dataset: ICE }))).answer).toBe(say)
   })
 
+  const LIVE = "For what's happening now, check weather.gov or your own country's weather service."
   it.each([
     ['Is there a tornado in Texas now?', 'Take shelter immediately if you see a tornado.', 'Texas is red.'],
-    ['How bad is the flood in Houston now?', 'Do not drive through water.', 'Houston is dark blue.'],
-    ['Is there a tornado near Dallas now?', 'Go to a basement or an inside room.', 'Dallas is red. That means strong winds.'],
-    ['Is smoke in Denver bad today?', 'Wear a mask and limit time outside.', 'Denver is red.'],
-  ])('drops only the made-up color, and keeps the advice: %s', async (question, advice, madeUp) => {
+    ['How bad is the flood in Houston now?', 'So stay off the roads and move to higher ground.', 'Houston is dark blue.'],
+    ['How bad is the smoke in Denver now?', 'It is best to stay inside and wear a mask.', 'Denver is red. That means thick smoke.'],
+    ['Is the smoke in Denver bad now?', 'This map is experimental and not for health decisions.', 'Denver is red.'],
+    ['Is the hurricane near Miami now?', "It's best to check weather.gov for warnings.", 'Yes. Miami is red.'],
+  ])('keeps the advice when it drops a made-up color: %s', async (question, advice, madeUp) => {
     for (const say of [`${advice} ${madeUp}`, `${madeUp} ${advice}`]) {
       const { post } = await setup({ reply: said({ topic: 'globe', say }) })
-      expect((await read(await post({ question, dataset: ICE }))).answer).toBe(`${advice} I can't see the globe from here.`)
+      expect((await read(await post({ question, dataset: ICE }))).answer).toBe(`${advice} ${CANT_SEE} ${LIVE}`)
     }
+  })
+
+  it('points to the dataset’s notice when it drops a made-up color', async () => {
+    const { post, sqlite } = await setup({ reply: said({ topic: 'globe', say: 'Texas is red.' }) })
+    sqlite.prepare(`INSERT INTO data_notices (id, label, text, created_by, created_at, updated_by, updated_at) VALUES ('N', 'RESEARCH ONLY', 'Not a forecast.', 'PUB-ADMIN', 'x', 'PUB-ADMIN', 'x')`).run()
+    sqlite.prepare(`UPDATE datasets SET data_notice_id = 'N' WHERE id = ?`).run(ICE)
+    expect((await read(await post({ question: 'What color is Texas?', dataset: ICE }))).answer).toBe(`${CANT_SEE} This dataset comes with a notice, so please read it too.`)
   })
 
   it('replaces the words of anything off topic, whatever the model wrote', async () => {
