@@ -43,7 +43,7 @@ describe('buildOrbitPlacesCard', () => {
     card.querySelector<HTMLInputElement>('input[value="key"]')!.click()
     button('Add place').click()
     await until(() => card.querySelector('li') !== null, 'the new row')
-    expect(sent[0]).toMatchObject({ method: 'POST', body: { name: 'Meteora', kind: 'key', dailyLimit: 1000 } })
+    expect(sent[0]).toMatchObject({ method: 'POST', body: { name: 'Meteora', kind: 'key', dailyLimit: 2000 } })
     expect(sent[0].body).not.toHaveProperty('origin')
     const field = card.querySelector<HTMLInputElement>('input[readonly]')!
     expect(field.value).toBe(KEY)
@@ -73,12 +73,12 @@ describe('buildOrbitPlacesCard', () => {
 
   it('saves a limit and the switch for one place', async () => {
     const { card, sent, status, button } = setup([PLACE], (_u, _m, body) => ({ status: 200, body: { place: { ...PLACE, ...(body as object) } } }))
-    card.querySelector<HTMLInputElement>('li input[type="number"]')!.value = '500'
+    card.querySelector<HTMLInputElement>('li input[type="number"]')!.value = '1500'
     card.querySelector<HTMLInputElement>('li input[type="checkbox"]')!.checked = false
     button('Save').click()
     await until(() => status() !== '', 'the save')
-    expect(sent[0]).toMatchObject({ url: '/api/v1/publish/orbit-places/P1', method: 'PUT', body: { dailyLimit: 500, enabled: false } })
-    expect(card.textContent).toContain('90 of 500')
+    expect(sent[0]).toMatchObject({ url: '/api/v1/publish/orbit-places/P1', method: 'PUT', body: { dailyLimit: 1500, enabled: false } })
+    expect(card.textContent).toContain('90 of 1,500')
   })
 
   it('asks before replacing a key or removing a place', async () => {
@@ -94,6 +94,30 @@ describe('buildOrbitPlacesCard', () => {
     button('Remove').click()
     await until(() => card.querySelector('li') === null, 'the row to go')
     expect(card.textContent).toContain('No places yet')
+  })
+
+  it('keeps a key nobody has saved when another is made', async () => {
+    let n = 0
+    const { card } = setup([PLACE, { ...PLACE, id: 'P2', name: 'Helix' }], () => ({ status: 200, body: { place: PLACE, key: `tvo_${++n}` } }))
+    const keys = () => [...card.querySelectorAll<HTMLInputElement>('input[readonly]')].map(i => i.value)
+    for (const b of [...card.querySelectorAll('button')].filter(b => b.textContent === 'New key')) {
+      const before = keys().length
+      b.click()
+      await until(() => keys().length > before, 'the key')
+    }
+    expect(keys()).toEqual(['tvo_1', 'tvo_2'])
+  })
+
+  it('marks a bad limit in its own row until it is changed', () => {
+    const { card, sent, button } = setup([PLACE], () => ({ status: 500, body: {} }))
+    const limit = card.querySelector<HTMLInputElement>('li input[type="number"]')!
+    limit.value = '5'
+    button('Save').click()
+    expect(limit.getAttribute('aria-invalid')).toBe('true')
+    expect(card.querySelector(`#${limit.getAttribute('aria-describedby')}`)!.textContent).toContain('1,000')
+    limit.dispatchEvent(new Event('input'))
+    expect(limit.hasAttribute('aria-invalid')).toBe(false)
+    expect(sent).toHaveLength(0)
   })
 
   it('reads anything but a list as no card', () => {

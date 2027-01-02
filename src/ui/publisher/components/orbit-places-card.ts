@@ -25,6 +25,7 @@ import { plural, t, type MessageKey } from '../../../i18n'
 import { formatNumber } from '../../../i18n/format'
 import { isolate } from '../../../i18n/rtl'
 import {
+  ORBIT_ASK_HOLD,
   ORBIT_LIMIT_DEFAULT,
   ORBIT_LIMIT_MAX,
   ORBIT_LIMIT_MIN,
@@ -133,17 +134,21 @@ export function buildOrbitPlacesCard(options: OrbitPlacesCardOptions): HTMLEleme
   }
 
   // ----- The key, shown once -----
-  const keyBox = el('div', { className: 'publisher-orbit-places-key' })
-  keyBox.hidden = true
+  // One box per key: a second key must not take away a first that
+  // nobody has saved yet.
+  const keys = el('div')
+  let keyCount = 0
   const showKey = (place: OrbitPlace, key: string): void => {
+    const keyId = `${id}-key-${++keyCount}`
+    const keyBox = el('div', { className: 'publisher-orbit-places-key' })
     const title = el('h3', {
       className: 'publisher-nodeprofile-embed-subheading',
-      id: `${id}-key-heading`,
+      id: `${keyId}-heading`,
       textContent: t('publisher.orbitPlaces.key.heading', { name: isolate(place.name) }),
     })
     const field = el('input', { type: 'text', readOnly: true, value: key, className: 'publisher-nodeprofile-input publisher-nodeprofile-embed-input', dir: 'ltr' })
     field.setAttribute('aria-labelledby', title.id)
-    field.setAttribute('aria-describedby', `${id}-key-help`)
+    field.setAttribute('aria-describedby', `${keyId}-help`)
     field.addEventListener('focus', () => field.select())
     const copy = el('button', { type: 'button', className: 'publisher-button publisher-button-small', textContent: t('publisher.orbitPlaces.key.copy') })
     copy.addEventListener('click', () => {
@@ -159,17 +164,16 @@ export function buildOrbitPlacesCard(options: OrbitPlacesCardOptions): HTMLEleme
     })
     const done = el('button', { type: 'button', className: 'publisher-button publisher-button-small', textContent: t('publisher.orbitPlaces.key.done') })
     done.addEventListener('click', () => {
-      keyBox.replaceChildren()
-      keyBox.hidden = true
+      keyBox.remove()
       say('')
       heading.focus()
     })
     keyBox.replaceChildren(
       title,
-      el('p', { className: 'publisher-nodeprofile-hint', id: `${id}-key-help`, textContent: t('publisher.orbitPlaces.key.help') }),
+      el('p', { className: 'publisher-nodeprofile-hint', id: `${keyId}-help`, textContent: t('publisher.orbitPlaces.key.help') }),
       el('div', { className: 'publisher-orbit-places-key-row' }, [field, copy, done]),
     )
-    keyBox.hidden = false
+    keys.append(keyBox)
     field.focus()
   }
 
@@ -197,6 +201,16 @@ export function buildOrbitPlacesCard(options: OrbitPlacesCardOptions): HTMLEleme
       return b
     }
     const used = el('p', { className: 'publisher-nodeprofile-hint' })
+    const limitError = el('p', { className: 'publisher-nodeprofile-status-error publisher-nodeprofile-embed-error', id: `${rowId}-error` })
+    limitError.hidden = true
+    limit.setAttribute('aria-describedby', limitError.id)
+    const markLimit = (message: string | null): void => {
+      limitError.textContent = message ?? ''
+      limitError.hidden = message === null
+      if (message === null) limit.removeAttribute('aria-invalid')
+      else limit.setAttribute('aria-invalid', 'true')
+    }
+    limit.addEventListener('input', () => markLimit(null))
     const showUsed = (p: OrbitPlace): void => {
       used.textContent = plural(
         p.today.questions,
@@ -212,12 +226,11 @@ export function buildOrbitPlacesCard(options: OrbitPlacesCardOptions): HTMLEleme
       const input = { name: place.name, origin: place.origin, dailyLimit: limit.valueAsNumber, enabled: enabled.checked }
       const checked = validateOrbitPlaceInput(input, place.kind)
       if (!checked.ok) {
-        limit.setAttribute('aria-invalid', 'true')
+        markLimit(checked.errors.map(errorText).join(' '))
         limit.focus()
-        say(checked.errors.map(errorText).join(' '), true)
         return
       }
-      limit.removeAttribute('aria-invalid')
+      markLimit(null)
       void send<{ place: OrbitPlace }>(save, `/${place.id}`, 'PUT', input).then(res => {
         if (!res) return
         if (!res.ok) return failed(res)
@@ -267,16 +280,15 @@ export function buildOrbitPlacesCard(options: OrbitPlacesCardOptions): HTMLEleme
     }
     actions.push(remove)
 
-    item.append(
-      el('h3', { className: 'publisher-orbit-places-name', textContent: place.name, dir: 'auto' }),
-      where,
-      used,
-      el('div', { className: 'publisher-orbit-places-controls' }, [
-        el('span', {}, [enabled, ' ', el('label', { htmlFor: enabled.id, textContent: t('publisher.orbitPlaces.enabled') })]),
-        el('span', {}, [el('label', { htmlFor: limit.id, textContent: t('publisher.orbitPlaces.limit') }), ' ', limit]),
-        ...actions,
-      ]),
-    )
+    const title = el('h3', { className: 'publisher-orbit-places-name', id: `${rowId}-name`, textContent: place.name, dir: 'auto' })
+    const controls = el('div', { className: 'publisher-orbit-places-controls' }, [
+      el('span', {}, [enabled, ' ', el('label', { htmlFor: enabled.id, textContent: t('publisher.orbitPlaces.enabled') })]),
+      el('span', {}, [el('label', { htmlFor: limit.id, textContent: t('publisher.orbitPlaces.limit') }), ' ', limit]),
+      ...actions,
+    ])
+    controls.setAttribute('role', 'group')
+    controls.setAttribute('aria-labelledby', title.id)
+    item.append(title, where, used, controls, limitError)
     return item
   }
 
@@ -357,7 +369,7 @@ export function buildOrbitPlacesCard(options: OrbitPlacesCardOptions): HTMLEleme
       'dailyLimit',
       t('publisher.orbitPlaces.limit'),
       newLimit,
-      t('publisher.orbitPlaces.limit.hint', { cost: ORBIT_NEURONS_PER_QUESTION }),
+      t('publisher.orbitPlaces.limit.hint', { cost: ORBIT_NEURONS_PER_QUESTION, hold: ORBIT_ASK_HOLD }),
     ),
     addButton,
   )
@@ -406,7 +418,7 @@ export function buildOrbitPlacesCard(options: OrbitPlacesCardOptions): HTMLEleme
     heading,
     el('p', { className: 'publisher-nodeprofile-hint', textContent: t('publisher.orbitPlaces.intro') }),
     status,
-    keyBox,
+    keys,
     total,
     list,
     add,

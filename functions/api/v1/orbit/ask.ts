@@ -21,7 +21,6 @@
  *     earth spin still play pause`. Left out, `offer` and `load`. An act
  *     not in it is never returned, and a name this node does not know is
  *     ignored.
- *
  *   - `visitor`: from a place with a key, a random tag it makes up for
  *     one visitor (at most 64 letters, digits, `-` and `_`), so one person
  *     cannot use up the place's day. Never a name, an address or an
@@ -38,14 +37,20 @@
  *     data notice, `dataset.notice` is `{ label, text }` and the place
  *     must show it with the data.
  *   - `fallback`: null, or why there is no answer: `daily_limit` (this
- *     place's), `quota_exhausted` (the node's AI allowance) or
+ *     place's; each answer under way sets 300 neurons aside, so near the
+ *     limit it can clear again within seconds), `quota_exhausted` (the node's AI allowance) or
  *     `unavailable`. `suggestions` then holds up to two `{ id, title,
  *     notice? }` found by matching words, without the AI.
+ *
+ * The whole reply is under 16,384 bytes, the most a Second Life script can
+ * take. Changes to it only add: a place treats a `mood` it does not know
+ * as `plain`, an `act` it does not know as null, a `fallback` it does not
+ * know as `unavailable`, and ignores any other new field.
  *
  * Errors are `{ error, message }`: 400 `invalid_request`, 401
  * `invalid_key`, 403 `place_not_listed`, `place_off` or
  * `feature_disabled` (Orbit is off on this node), 413, 415, 429
- * `rate_limited`, 503 `unavailable` when the list cannot be read.
+ * `rate_limited` with `retryAfter` in seconds, 503 `unavailable` when the list cannot be read.
  *
  * Nothing about a question is stored or logged. Two counts per place per
  * day are (`orbit_usage`).
@@ -72,8 +77,12 @@ import {
 import {
   buildPrompt,
   checkReply,
+  CRISIS,
+  DANGER,
   FOUND_MAX,
   historyMessages,
+  inCrisis,
+  inDanger,
   matchByWords,
   parseQuestion,
   replySchema,
@@ -99,21 +108,27 @@ export const MAX_BODY_BYTES = 12_000
  * How fast one visitor may ask: a listed page's by address, a keyed
  * place's by the tag it sends. The hour keeps one person from using up a
  * place's day at the minute's pace. A keyed place is also paced as a
- * whole, since its requests share an address. Generous, because a class
- * can share one address. All in memory and per isolate, so these slow a
+ * whole, since its requests share an address. The hour is high enough for
+ * a class behind one address. All in memory and per isolate, so these slow a
  * caller down; the daily limit is the bound.
  */
 export const VISITOR_MINUTE_LIMIT = 20
-export const VISITOR_HOUR_LIMIT = 60
+export const VISITOR_HOUR_LIMIT = 120
 export const KEY_RATE_LIMIT = 60
 const visitorMinute = makeRateLimiter(VISITOR_MINUTE_LIMIT)
 const visitorHour = makeRateLimiter(VISITOR_HOUR_LIMIT, 60 * 60_000)
 const keyLimited = makeRateLimiter(KEY_RATE_LIMIT)
 const preflightLimited = makeRateLimiter(KEY_RATE_LIMIT)
-/** Both, always, so the hour counts a request the minute refused. */
-const visitorLimited = (who: string): boolean => {
+/** Seconds to wait, or 0. Both are always counted, so the hour counts a
+ *  request the minute refused. */
+const visitorWait = (who: string): number => {
   const minute = visitorMinute(who)
-  return visitorHour(who) || minute
+  return visitorHour(who) ? 3600 : minute ? 60 : 0
+}
+const tooMany = (retryAfter: number, cors: Record<string, string>): Response => {
+  const res = respond(429, { error: 'rate_limited', message: 'Too many questions. Try again later.', retryAfter }, cors)
+  res.headers.set('Retry-After', String(retryAfter))
+  return res
 }
 
 type Entry = Awaited<ReturnType<typeof exhibitList>>[number]
@@ -160,10 +175,11 @@ async function identify(request: Request, db: D1Database): Promise<{ place: Aski
   const fail = (status: number, error: string, message: string, cors = {}): Response => respond(status, { error, message }, cors)
   // Before the list is read, so a page that is not on it cannot make the
   // node read it without end.
-  if (auth === null && visitorLimited(ip)) {
+  const wait = auth === null ? visitorWait(ip) : 0
+  if (wait) {
     // Readable by any page, or a listed one would see only a failed
     // request. It says nothing about the list.
-    return fail(429, 'rate_limited', 'Too many questions. Try again later.', origin ? corsFor(origin) : {})
+    return tooMany(wait, origin ? corsFor(origin) : {})
   }
   let place: AskingPlace | null
   try {
@@ -184,7 +200,7 @@ async function identify(request: Request, db: D1Database): Promise<{ place: Aski
   }
   const cors = auth === null && origin ? corsFor(origin) : {}
   if (!place.enabled) return fail(403, 'place_off', 'Orbit is turned off for this place.', cors)
-  if (auth !== null && keyLimited(place.id)) return fail(429, 'rate_limited', 'Too many questions. Try again in a minute.', cors)
+  if (auth !== null && keyLimited(place.id)) return tooMany(60, cors)
   return { place, cors }
 }
 
@@ -224,9 +240,12 @@ export const onRequestPost: PagesFunction<CatalogEnv> = async context => {
   const parsed = parseQuestion(body)
   if (!parsed.ok) return refuse(400, 'invalid_request', parsed.message)
   const ask = parsed.value
-  if (place.kind === 'key' && ask.visitor && visitorLimited(`${place.id}/${ask.visitor}`)) {
-    return refuse(429, 'rate_limited', 'This visitor has asked too many questions. Try again later.')
+  // Before anything that can run out.
+  if (inCrisis(ask.question)) {
+    return respond(200, { answer: CRISIS, mood: 'solemn', act: null, suggestions: [], fallback: null }, cors)
   }
+  const wait = place.kind === 'key' && ask.visitor ? visitorWait(`${place.id}/${ask.visitor}`) : 0
+  if (wait) return tooMany(wait, cors)
 
   const list = await exhibitList(db).catch((): Entry[] => [])
   const byId = new Map(list.map(entry => [entry.row.id, entry]))
@@ -234,11 +253,14 @@ export const onRequestPost: PagesFunction<CatalogEnv> = async context => {
   const showable = (ids: string[], max: number): Entry[] =>
     [...new Set(ids)].flatMap(id => byId.get(id) ?? []).filter(e => e.showable && e.row.id !== ask.dataset).slice(0, max)
 
+  const byWords = (max: number): Entry[] =>
+    showable(matchByWords(searchText(ask), list.map(e => ({ id: e.row.id, title: e.row.title, tags: e.tags }))).map(d => d.id), max)
+
   let found: Entry[] = []
   const fallback = (why: 'daily_limit' | 'quota_exhausted' | 'unavailable'): Response => {
-    const matches = found.length > 0
-      ? found
-      : showable(matchByWords(searchText(ask), list.map(e => ({ id: e.row.id, title: e.row.title, tags: e.tags }))).map(d => d.id), 2)
+    // Never a blank and a dataset for somebody who may be in danger.
+    if (inDanger(ask.question)) return respond(200, { answer: DANGER, mood: 'solemn', act: null, suggestions: [], fallback: null }, cors)
+    const matches = found.length > 0 ? found : byWords(2)
     return respond(200, { answer: null, mood: 'plain', act: null, suggestions: matches.slice(0, 2).map(sent), fallback: why }, cors)
   }
 
@@ -255,56 +277,66 @@ export const onRequestPost: PagesFunction<CatalogEnv> = async context => {
 
   // Until the model says what it cost, what a long one would.
   let used = ORBIT_ASK_HOLD / 3
-  let reply: OrbitReply | null = null
   let why: 'quota_exhausted' | 'unavailable' = 'unavailable'
-  try {
-    // A failed search only costs the suggestions.
-    const hits = await searchDatasets(env, { query: searchText(ask), limit: 8, filters: { peer_id: 'local' } }).catch(() => ({ datasets: [] }))
-    found = showable([ask.offered, ...hits.datasets.map(h => h.id)], FOUND_MAX)
-    const choices: FoundDataset[] = found.map(e => ({ id: e.row.id, title: e.row.title, about: e.row.abstract ?? '' }))
-    const on = byId.get(ask.dataset)
-    const result = await (ai as unknown as { run(model: string, inputs: Record<string, unknown>): Promise<unknown> }).run(MODEL, {
-      messages: [
-        {
-          role: 'system',
-          content: buildPrompt({
-            place: place.name,
-            current: on
-              ? {
-                  id: on.row.id,
-                  title: on.row.title,
-                  about: on.row.abstract ?? '',
-                  startTime: on.row.start_time,
-                  endTime: on.row.end_time,
-                  notice: serializeDataNotice(on.row)?.text ?? null,
-                }
-              : null,
-            found: choices,
-            can: ask.can,
-          }),
-        },
-        ...historyMessages(ask, choices),
-        { role: 'user', content: ask.question },
-      ],
-      response_format: { type: 'json_schema', json_schema: replySchema(choices, ask.can) },
-      max_tokens: MAX_TOKENS,
-      temperature: 0.3,
-    })
-    const usage = ((result as { usage?: unknown })?.usage ?? {}) as { prompt_tokens?: number; completion_tokens?: number }
-    const cost = (usage.prompt_tokens ?? NaN) * NEURONS_IN + (usage.completion_tokens ?? NaN) * NEURONS_OUT + NEURONS_SEARCH
-    if (cost >= 0) used = cost
-    reply = checkReply(extractModelText(result), ask, choices)
-  } catch (err) {
-    if (isWorkersAiQuotaError(err)) {
-      why = 'quota_exhausted'
-      used = 1
-    } else {
-      // The error's kind only: a model error can quote its input.
-      console.error('[orbit/ask] the model failed:', err instanceof Error ? err.name : 'UnknownError')
+  const work = async (): Promise<OrbitReply | null> => {
+    let reply: OrbitReply | null = null
+    try {
+      // With no search, or nothing from it, matching words keeps Orbit from
+      // saying it has no dataset that the node does have.
+      const hits = await searchDatasets(env, { query: searchText(ask), limit: 8, filters: { peer_id: 'local' } }).catch(() => ({ datasets: [] }))
+      const ids = hits.datasets.length > 0 ? hits.datasets.map(h => h.id) : byWords(FOUND_MAX).map(e => e.row.id)
+      found = showable([ask.offered, ...ids], FOUND_MAX)
+      const choices: FoundDataset[] = found.map(e => ({ id: e.row.id, title: e.row.title, about: e.row.abstract ?? '' }))
+      const on = byId.get(ask.dataset)
+      const result = await (ai as unknown as { run(model: string, inputs: Record<string, unknown>): Promise<unknown> }).run(MODEL, {
+        messages: [
+          {
+            role: 'system',
+            content: buildPrompt({
+              place: place.name,
+              current: on
+                ? {
+                    id: on.row.id,
+                    title: on.row.title,
+                    about: on.row.abstract ?? '',
+                    startTime: on.row.start_time,
+                    endTime: on.row.end_time,
+                    notice: serializeDataNotice(on.row)?.text ?? null,
+                  }
+                : null,
+              found: choices,
+              can: ask.can,
+            }),
+          },
+          ...historyMessages(ask, choices),
+          { role: 'user', content: ask.question },
+        ],
+        response_format: { type: 'json_schema', json_schema: replySchema(choices, ask.can) },
+        max_tokens: MAX_TOKENS,
+        temperature: 0.3,
+      })
+      const usage = ((result as { usage?: unknown })?.usage ?? {}) as { prompt_tokens?: number; completion_tokens?: number }
+      const cost = (usage.prompt_tokens ?? NaN) * NEURONS_IN + (usage.completion_tokens ?? NaN) * NEURONS_OUT + NEURONS_SEARCH
+      if (cost >= 0) used = cost
+      reply = checkReply(extractModelText(result), ask, choices)
+    } catch (err) {
+      if (isWorkersAiQuotaError(err)) {
+        why = 'quota_exhausted'
+        used = 1
+      } else {
+        // The error's kind only: a model error can quote its input.
+        console.error('[orbit/ask] the model failed:', err instanceof Error ? err.name : 'UnknownError')
+      }
     }
+    // If this fails the hold stays spent, which errs toward stopping.
+    await settleBudget(db, place.id, today, used).catch(() => {})
+    return reply
   }
-  // If this fails the hold stays spent, which errs toward stopping.
-  await settleBudget(db, place.id, today, used).catch(() => {})
+  // A visitor who closes the page ends the request, and with it a hold
+  // nobody hands back. This lets the count finish without them.
+  const working = work()
+  context.waitUntil(working)
+  const reply = await working
   if (!reply) return fallback(why)
 
   const act = reply.act && 'dataset' in reply.act ? { type: reply.act.type, dataset: sent(byId.get(reply.act.dataset.id)!) } : reply.act

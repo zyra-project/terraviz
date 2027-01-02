@@ -2078,7 +2078,7 @@
   "publisher.orbitPlaces.kind.site": "A website",
   "publisher.orbitPlaces.kind.site.desc": "Its visitors’ browsers ask directly. The node checks the site’s address. Other programs can fake an address, so keep the limit low.",
   "publisher.orbitPlaces.limit": "Daily limit (neurons)",
-  "publisher.orbitPlaces.limit.hint": "A neuron is Cloudflare’s unit of AI use. One question uses about {cost}. The day starts at midnight UTC.",
+  "publisher.orbitPlaces.limit.hint": "A neuron is Cloudflare’s unit of AI use. One question uses about {cost}. Orbit stops when less than {hold} is left. The day starts at midnight UTC.",
   "publisher.orbitPlaces.name": "Name",
   "publisher.orbitPlaces.name.hint": "Orbit is told this name, so use one visitors know.",
   "publisher.orbitPlaces.newKey": "New key",

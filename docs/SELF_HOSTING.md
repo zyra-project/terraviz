@@ -2308,7 +2308,8 @@ node's Orbit, and it starts empty: nobody outside your site can until
 you add them. Every answer spends your Workers AI allowance, so each
 place has a daily limit in neurons, Cloudflare's billing unit (a
 question is about 45, and the free plan gives the whole account 10,000
-a day). Keep the limits together well under what you can spare from your
+a day). A question is refused once less than 300 is left (it is set
+aside until the answer's real cost is known. Keep the limits together well under what you can spare from your
 own visitors. A key is shown once; if it leaks, **New key** stops the
 old one at once. The list is stored by migration 0064 and the card stays
 hidden until it is applied. What a place sends and gets back is in

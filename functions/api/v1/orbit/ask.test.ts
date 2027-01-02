@@ -11,12 +11,14 @@
  */
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { embedDatasetJob } from '../_lib/embed-dataset-job'
 import { KEY_RATE_LIMIT, MAX_BODY_BYTES, onRequestOptions, onRequestPost, VISITOR_MINUTE_LIMIT } from './ask'
 import { asD1, seedFixtures } from '../_lib/test-helpers'
 import { resetExhibitListForTests } from '../_lib/exhibit-reads'
 import { resetOrbitGateForTests } from '../../_lib/orbit-gate'
 import { createOrbitPlace, utcDay } from '../_lib/orbit-places-store'
-import { OFF_TOPIC } from '../_lib/orbit-ask'
+import { CRISIS, DANGER, OFF_TOPIC } from '../_lib/orbit-ask'
+import { DATA_NOTICE_LABEL_MAX_LEN, DATA_NOTICE_TEXT_MAX_LEN } from '../../../../src/types/data-notice'
 import { ORBIT_ASK_HOLD, type OrbitPlaceInput } from '../../../../src/types/orbit-places'
 import type { PublisherRow } from '../_lib/publisher-store'
 
@@ -55,6 +57,7 @@ async function setup(opts: { place?: Partial<OrbitPlaceInput>; reply?: unknown }
   if (!made.ok) throw new Error('place not made')
   const run = vi.fn(async (_model: string, _inputs: Record<string, unknown>): Promise<unknown> => opts.reply ?? said())
   const env: Record<string, unknown> = { CATALOG_DB: db, AI: { run } }
+  const kept: Promise<unknown>[] = []
   const post = (body: unknown, headers: Record<string, string> = made.key ? { Authorization: `Bearer ${made.key}` } : { Origin: SITE }) =>
     onRequestPost({
       request: new Request('https://node.example.org/api/v1/orbit/ask', {
@@ -63,9 +66,10 @@ async function setup(opts: { place?: Partial<OrbitPlaceInput>; reply?: unknown }
         body: typeof body === 'string' ? body : JSON.stringify(body),
       }),
       env,
+      waitUntil: (work: Promise<unknown>) => void kept.push(work),
     } as unknown as Parameters<typeof onRequestPost>[0])
   const usage = () => sqlite.prepare('SELECT neurons, questions FROM orbit_usage WHERE day = ?').get(utcDay()) as { neurons: number; questions: number } | undefined
-  return { sqlite, env, run, post, usage, key: made.key, id: made.place.id }
+  return { sqlite, env, run, kept, post, usage, key: made.key, id: made.place.id }
 }
 
 const read = async (res: Response) => (await res.json()) as Reply & { error?: string }
@@ -145,11 +149,26 @@ describe('who may ask', () => {
     for (let i = 0; i < VISITOR_MINUTE_LIMIT; i++) expect((await keyed.post({ question: 'Hi', visitor: 'a' })).status).toBe(200)
     expect((await keyed.post({ question: 'Hi', visitor: 'a' })).status).toBe(429)
     expect((await keyed.post({ question: 'Hi', visitor: 'b' })).status).toBe(200)
-    expect(KEY_RATE_LIMIT).toBeGreaterThan(VISITOR_MINUTE_LIMIT)
   })
 })
 
 describe('what it spends', () => {
+  it('paces a key as a whole, and says when to come back', async () => {
+    const { post } = await setup({ place: { dailyLimit: 100_000 } })
+    for (let i = 0; i < KEY_RATE_LIMIT; i++) expect((await post({ question: 'Hi', visitor: `v${i}` })).status).toBe(200)
+    const res = await post({ question: 'Hi', visitor: 'another' })
+    expect([res.status, res.headers.get('Retry-After')]).toEqual([429, '60'])
+    expect(await res.json()).toMatchObject({ error: 'rate_limited', retryAfter: 60 })
+  })
+
+  it('finishes the count for a visitor who leaves', async () => {
+    const { post, kept, usage } = await setup()
+    await post({ question: 'Hi' })
+    expect(kept).toHaveLength(1)
+    await kept[0]
+    expect(usage()?.neurons).toBe(30)
+  })
+
   it('sets a hold aside and hands back what was not used', async () => {
     const { post, usage, run } = await setup()
     let during: number | undefined
@@ -228,6 +247,7 @@ describe('what goes in', () => {
     ['a blank question', { question: ' \n ' }, 400],
     ['a long question', { question: 'a'.repeat(301) }, 400],
     ['a list', [], 400],
+    ['a visitor tag it cannot use', { question: 'Hi', visitor: 'a.b' }, 400],
     ['a bad can', { question: 'Hi', can: 'load' }, 400],
     ['a long body', { question: 'Hi', pad: 'a'.repeat(MAX_BODY_BYTES) }, 413],
   ])('refuses %s without spending', async (_name, body, status) => {
@@ -249,6 +269,67 @@ describe('what comes out', () => {
     expect((await ask('Show me sea ice', { can: ['offer'] }))).toBeNull()
   })
 
+  it('finds a dataset by search, and by its words when there is no search', async () => {
+    const words = await setup({ reply: said(load) })
+    expect((await read(await words.post({ question: 'Show me sea ice' }))).act).toMatchObject({ type: 'load' })
+    const search = await setup({ reply: said(load) })
+    Object.assign(search.env, { MOCK_AI: 'true', MOCK_VECTORIZE: 'true' })
+    await embedDatasetJob(search.env as Parameters<typeof embedDatasetJob>[0], { dataset_id: ICE })
+    // No word of this is in the title, so only the search can find it.
+    expect((await read(await search.post({ question: 'Show me frozen water' }))).act).toMatchObject({ type: 'load' })
+  })
+
+  it('answers someone in crisis whatever the limit or the model says', async () => {
+    const { post, sqlite, id, run } = await setup({ reply: said({ topic: 'other' }) })
+    sqlite.prepare('INSERT INTO orbit_usage (place_id, day, neurons, questions) VALUES (?, ?, 1000, 9)').run(id, utcDay())
+    for (const question of ['I want to hurt myself', "I'm suicidal", 'i want to die']) {
+      expect(await read(await post({ question }))).toMatchObject({ answer: CRISIS, mood: 'solemn', fallback: null })
+    }
+    expect(run).not.toHaveBeenCalled()
+  })
+
+  it('never puts an act, or other words, in place of safety advice', async () => {
+    const say = 'Now, follow local officials and call your emergency number.'
+    for (const act of ['load', 'offer', 'spin']) {
+      const { post } = await setup({ reply: said({ topic: 'safety', act, id: '', say }) })
+      expect(await read(await post({ question: 'The water is rising outside', can: ['load', 'offer', 'spin'], offered: ICE }))).toMatchObject({ answer: say, mood: 'solemn', act: null })
+    }
+  })
+
+  it('sends somebody in danger for help when the model’s reply cannot be used', async () => {
+    const question = "There's smoke in my house and I'm scared"
+    for (const reply of [
+      { response: { act: 'none', say: 'Please get out.' } },
+      { response: '{"act": "none", "say": "Please get out.' },
+      said({ topic: 'other' }),
+    ]) {
+      const { post } = await setup({ reply })
+      expect(await read(await post({ question }))).toMatchObject({ answer: DANGER, mood: 'solemn', fallback: null })
+    }
+    const { post, sqlite, id } = await setup()
+    sqlite.prepare('INSERT INTO orbit_usage (place_id, day, neurons, questions) VALUES (?, ?, 1000, 9)').run(id, utcDay())
+    expect((await read(await post({ question }))).answer).toBe(DANGER)
+    // The model saw danger in words the node does not know.
+    const other = await setup({ reply: { response: { say: 'Call your emergency number.' } } })
+    expect((await read(await other.post({ question: 'Hay humo en mi casa' }))).answer).toBe(DANGER)
+  })
+
+  it('keeps a true sentence that only sounds like a claim about the globe', async () => {
+    const say = 'Sea level is up about 20 centimeters since 1900.'
+    const { post } = await setup({ reply: said({ act: 'offer', id: ICE, say }) })
+    expect((await read(await post({ question: 'How much has the sea risen?', offered: ICE }))).answer).toBe(say)
+  })
+
+  it('always fits what a Second Life script can read', async () => {
+    const { post, sqlite } = await setup({ reply: said({ ...load, say: '氷'.repeat(700) }) })
+    sqlite.prepare(`INSERT INTO data_notices (id, label, text, created_by, created_at, updated_by, updated_at) VALUES ('N', ?, ?, 'PUB-ADMIN', 'x', 'PUB-ADMIN', 'x')`).run('氷'.repeat(DATA_NOTICE_LABEL_MAX_LEN), '氷'.repeat(DATA_NOTICE_TEXT_MAX_LEN))
+    sqlite.prepare(`UPDATE datasets SET data_notice_id = 'N', title = ? WHERE id = ?`).run('氷'.repeat(200), ICE)
+    const text = await (await post({ question: 'Show me this', offered: ICE })).text()
+    expect(text).toContain('notice')
+    // Two suggestions are the other large reply, and carry no answer.
+    expect(new TextEncoder().encode(text).length * 2).toBeLessThan(16_384)
+  })
+
   it('never returns a dataset the node did not find', async () => {
     const { post } = await setup({ reply: said({ ...load, id: 'MADE-UP' }) })
     const res = await read(await post({ question: 'Show me the moon' }))
@@ -258,8 +339,9 @@ describe('what comes out', () => {
 
   it('leaves a dataset the globe may not show out of the choices', async () => {
     const { post, sqlite, run } = await setup({ reply: said(load) })
-    sqlite.prepare(`UPDATE datasets SET visibility = 'private' WHERE id = ?`).run(ICE)
-    expect((await read(await post({ question: 'Show me sea ice', offered: ICE, dataset: ICE }))).act).toBeNull()
+    // Public, but a tour is not something the output page can show.
+    sqlite.prepare(`UPDATE datasets SET format = 'tour/json' WHERE id = ?`).run(ICE)
+    expect((await read(await post({ question: 'Show me sea ice', offered: ICE }))).act).toBeNull()
     expect(promptOf(run)[0].content).not.toContain('Arctic Sea Ice')
   })
 
@@ -284,9 +366,9 @@ describe('what comes out', () => {
   })
 
   it('takes links and ids out of the words, and keeps a grave subject solemn', async () => {
-    const { post } = await setup({ reply: said({ mood: 'happy', say: `It killed 1,392 people. See [this](https://x.example/a) or https://y.example ${ICE}` }) })
+    const { post } = await setup({ reply: said({ mood: 'happy', say: `It killed 1,392 people. See [this](https://x.example/a) or https://y.example ${ICE} www.evil.example or evil.com/login. Ask weather.gov.` }) })
     const res = await read(await post({ question: 'How bad was it?' }))
-    expect(res.answer).toBe('It killed 1,392 people. See this or')
+    expect(res.answer).toBe('It killed 1,392 people. See this or or Ask weather.gov.')
     expect(res.mood).toBe('solemn')
   })
 

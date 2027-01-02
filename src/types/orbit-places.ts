@@ -32,14 +32,15 @@ export const ORBIT_PLACE_NAME_MAX_LEN = 60
 
 /**
  * What one question sets aside before the AI is asked, in neurons: more
- * than the longest one can cost. What it did not use is handed back. A
- * place whose limit is below this could never ask, so it is the floor.
+ * than the longest one can cost. What it did not use is handed back. So
+ * a question is refused once less than this is left, and as many can be
+ * answered at once as holds fit: the lowest limit allows three.
  */
 export const ORBIT_ASK_HOLD = 300
-export const ORBIT_LIMIT_MIN = ORBIT_ASK_HOLD
+export const ORBIT_LIMIT_MIN = 1_000
 export const ORBIT_LIMIT_MAX = 1_000_000
 /** What the card offers a new place. */
-export const ORBIT_LIMIT_DEFAULT = 1_000
+export const ORBIT_LIMIT_DEFAULT = 2_000
 /** About what one question costs, for the card's "about N questions". */
 export const ORBIT_NEURONS_PER_QUESTION = 45
 
@@ -95,7 +96,8 @@ export function validateOrbitOrigin(raw: unknown): { ok: true; value: string } |
 /**
  * Check a place from a request body, reporting every problem at once.
  * `kind` is the stored one on an update and is then not read from the
- * body.
+ * body, and `enabled` is then required: left out of a change to the
+ * limit, it must not turn a place back on.
  */
 export function validateOrbitPlaceInput(
   raw: unknown,
@@ -128,7 +130,7 @@ export function validateOrbitPlaceInput(
     typeof dailyLimit === 'number' && Number.isInteger(dailyLimit) && dailyLimit >= ORBIT_LIMIT_MIN && dailyLimit <= ORBIT_LIMIT_MAX
   if (!limitOk) bad('dailyLimit', 'out_of_range', `The daily limit must be a whole number from ${ORBIT_LIMIT_MIN} to ${ORBIT_LIMIT_MAX}.`)
 
-  const enabled = body.enabled ?? true
+  const enabled = kind ? body.enabled : (body.enabled ?? true)
   if (typeof enabled !== 'boolean') bad('enabled', 'invalid', '`enabled` must be true or false.')
 
   if (errors.length > 0) return { ok: false, errors }

@@ -604,7 +604,7 @@
   "volume.readout.spoken.groundHeld": "Read aloud by screen readers in place of volume.readout.groundHeld, with the same meaning. No parentheses or middle dots, which some screen readers read out as symbols.",
   "publisher.orbitPlaces.today.one": "{count} is questions asked today; {used} and {limit} are numbers of neurons, Cloudflare's billing unit for AI use (not brain cells).",
   "publisher.orbitPlaces.total": "A neuron here is Cloudflare's billing unit for AI use, not a brain cell. {total} is a number.",
-  "publisher.orbitPlaces.limit.hint": "A neuron here is Cloudflare's billing unit for AI use, not a brain cell. {cost} is a number.",
+  "publisher.orbitPlaces.limit.hint": "A neuron here is Cloudflare's billing unit for AI use, not a brain cell. {cost} and {hold} are numbers.",
   "publisher.orbitPlaces.enabled": "Checkbox label: this place may use Orbit now.",
   "publisher.orbitPlaces.key.heading": "Heading over a secret key shown once. {name} is the place's name.",
   "publisher.orbitPlaces.keyHint": "{hint} is the last four characters of a secret key.",

@@ -75,7 +75,7 @@ describe('/api/v1/publish/orbit-places', () => {
     ['name', { ...KEYED, name: ' ' }],
     ['name', { ...KEYED, name: 'Two\nlines' }],
     ['kind', { ...KEYED, kind: 'robot' }],
-    ['dailyLimit', { ...KEYED, dailyLimit: 299 }],
+    ['dailyLimit', { ...KEYED, dailyLimit: 999 }],
     ['dailyLimit', { ...KEYED, dailyLimit: '3000' }],
     ['enabled', { ...KEYED, enabled: 'yes' }],
     ['origin', { ...KEYED, origin: 'https://www.example.org' }],
@@ -100,10 +100,12 @@ describe('/api/v1/publish/orbit-places', () => {
   it('changes a limit and the switch, keeping the key', async () => {
     const { call, db } = setup()
     const { body } = await call(onRequestPost, KEYED)
-    const res = await call(onRequestPut, { name: 'Meteora', dailyLimit: 300, enabled: false }, body.place.id)
-    expect(res.body.place).toMatchObject({ kind: 'key', dailyLimit: 300, enabled: false })
+    const res = await call(onRequestPut, { name: 'Meteora', dailyLimit: 1000, enabled: false }, body.place.id)
+    expect(res.body.place).toMatchObject({ kind: 'key', dailyLimit: 1000, enabled: false })
     expect((await placeByKey(db, body.key!))?.enabled).toBe(false)
     expect(await holdBudget(db, body.place.id, utcDay())).toBe(false)
+    // Left out, the switch must not go back on.
+    expect((await call(onRequestPut, { name: 'Meteora', dailyLimit: 2000 }, body.place.id)).body.errors?.[0]).toMatchObject({ field: 'enabled' })
     expect((await call(onRequestPut, KEYED, 'GONE')).status).toBe(404)
   })
 

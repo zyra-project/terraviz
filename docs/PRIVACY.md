@@ -389,12 +389,12 @@ site's Orbit. When you ask Orbit there:
   each place asked each day and how much AI time they used
 - **If that place is a website your browser asks from**, your IP
   address reaches us with the question, as it does on any web request.
-  We hold it in memory for up to an hour to limit how fast one visitor
-  can ask, and do not store it
+  We hold it in memory, for about an hour or until the server's memory
+  is cleared, to limit how fast one visitor can ask, and do not store it
 - **If that place has its own server**, we see that server instead of
   you. It may send a random tag so that one visitor cannot use up
   everyone's questions, and we ask places never to send your name or
-  account. The tag is held in memory for up to an hour and not stored
+  account. The tag is held in memory the same way and not stored
 - **That place has its own privacy practices**, which this policy does
   not cover
 
