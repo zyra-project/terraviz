@@ -52,6 +52,7 @@ describe('chargeDay', () => {
     expect(row.bucket).toBe(await bucketFor(IP, '2027-01-04'))
     expect(row.bucket).toBeLessThan(4096)
     expect(await bucketFor(IP, '2027-01-05')).not.toBe(row.bucket)
+    expect(await bucketFor(IP, '2027-01-04', 'a-key')).not.toBe(row.bucket)
   })
 
   it('answers as before when it cannot count, or is turned off', async () => {
@@ -72,8 +73,11 @@ describe('the numbers', () => {
     expect(dailyCap({ ORBIT_ADDRESS_DAILY_NEURONS: ' 20000 ' })).toBe(20_000)
   })
 
-  it('puts a usual reply near 200 neurons', () => {
-    expect(estimateNeurons(30_000, 0, 512)).toBe(224)
-    expect(estimateNeurons(0, 2, 0)).toBe(100)
+  it('charges each model its own rate, and one it does not know the dearest', () => {
+    const scout = '@cf/meta/llama-4-scout-17b-16e-instruct'
+    expect(estimateNeurons(scout, 30_000, 0, 512)).toBe(224)
+    expect(estimateNeurons(scout, 0, 2, 0)).toBe(100)
+    expect(estimateNeurons('@cf/meta/llama-3.3-70b-instruct-fp8-fast', 0, 0, 512)).toBe(105)
+    expect(estimateNeurons('constructor', 0, 0, 512)).toBe(105)
   })
 })

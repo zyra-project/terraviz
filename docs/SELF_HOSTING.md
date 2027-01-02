@@ -445,7 +445,8 @@ the Cloudflare dashboard sidebar and in every dashboard URL.
 > allocations, so a free-plan node provisions and runs. What you give
 > up is headroom, and it fails soft: Orbit falls back to its local
 > keyword engine once the day's 10,000 Neurons are gone. For a kiosk
-> that will field questions all day, pay the $5. See
+> that will field questions all day, pay the $5 and raise
+> `ORBIT_ADDRESS_DAILY_NEURONS`. See
 > [§0.6](#06-what-the-free-plan-actually-costs-you) for the numbers.
 
 ## 0.2 Fork the repository
@@ -649,9 +650,11 @@ provisions the whole stack and serves real traffic.
 | **Workers requests** (Pages Functions) | 100,000 requests/day for the whole account, shared with any Workers on it, reset at midnight UTC | Depends on the project's fail mode; see below. Paid has no daily limit |
 | **KV**, **Pages** | Ample for a single node | — |
 
-The practical reading: Orbit is the reason to pay $5. Roughly 200
-conversations a day exhausts the Neuron allocation, and a kiosk in a
-museum lobby will pass that before lunch. Workers requests are the
+The practical reading: Orbit is the reason to pay $5. Roughly 22
+to 46 questions a day use up the Neuron allocation, and a kiosk in a
+museum lobby will pass that before lunch. One address is also held to
+5,000 a day on either plan, so raise `ORBIT_ADDRESS_DAILY_NEURONS` for a
+kiosk. Workers requests are the
 one other ceiling worth watching. Everything else on this list either
 has room to spare at node scale, or is billed the same whichever plan
 you are on.
@@ -2725,7 +2728,7 @@ is [`scripts/lib/expected-bindings.ts`](../scripts/lib/expected-bindings.ts).
 | `VOICE_STREAM_MODEL` | plaintext | 14.5 | STT model override |
 | `YOUTUBE_API_KEY` | secret | 14.5 | YouTube suggestions |
 | `KILL_VOICE` | plaintext | 14.5 | Stops the Cloud voice engine, not the browser's |
-| `ORBIT_ADDRESS_DAILY_NEURONS` | plaintext | — | How much Workers AI one visitor's address can spend on Orbit's chat in a day. The default is 5000, about 25 replies. Raise it if many people share one address, as in a school or a museum. `0` turns the cap off |
+| `ORBIT_ADDRESS_DAILY_NEURONS` | plaintext | — | How much Workers AI one visitor's address can spend on Orbit's chat in a day. The default is 5000, about 11 to 23 questions. Raise it if many people share one address, as in a school or a museum. `0` turns the cap off |
 | `LEGEND_PROXY_HOSTS` | plaintext | — | Extra hosts `/api/legend` may fetch legends from: comma-separated exact hostnames, HTTPS only. Needed only for legends hosted outside the SOS CDN and your R2 public base; without it, Orbit doesn't describe those legends. List only hosts you control: a shared host admits everyone's files on it |
 | `FEEDBACK_ADMIN_TOKEN` | secret | 6.4 | Bearer fallback for legacy admin routes |
 | `CATALOG_R2_BUCKET` | plaintext | 8.2 | Bucket name for the S3-API paths; must match `CATALOG_R2` |
@@ -3161,14 +3164,14 @@ first.
 ### Orbit stops showing dataset chips after working briefly
 Workers AI free-tier neuron exhaustion. The chat panel shows a
 "Reduced functionality" badge; the node is healthy, just throttled.
-Quota resets daily. Sustained use needs Workers Paid — a docent
-turn that tool-calls `search_datasets` burns ~50 neurons across the
-embed + chat round-trip, so ~200 turns/day exhausts the free
-ceiling.
+Quota resets daily. Sustained use needs Workers Paid. A question
+costs about 215 neurons, or about 450 if Orbit uses a tool, so 22 to 46
+questions use up the free day.
 
 If it happens to one place only, that address may have spent its daily
 share. Everyone in a school or museum usually shares one address. Raise
-`ORBIT_ADDRESS_DAILY_NEURONS` for them.
+`ORBIT_ADDRESS_DAILY_NEURONS` for them. Loading a dataset that has a
+legend also counts, at about 90 neurons, because Orbit reads the legend.
 
 ### Zip-download shows "size unknown"
 R2 CORS. No console error means the request succeeded but

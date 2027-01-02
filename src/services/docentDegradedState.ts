@@ -5,7 +5,8 @@
  * Phase 1f/D — session-scoped degraded-mode state for the docent.
  *
  * The docent's chat path can land in a "Workers AI quota exhausted"
- * state if the Pages function's `/api/chat/completions` returns 503
+ * state if the Pages function's `/api/chat/completions` returns 503 (or
+ * 429, from its daily cap for one address)
  * `quota_exhausted` or `/api/v1/search` returns
  * `degraded: 'quota_exhausted'`. When that happens we want:
  *

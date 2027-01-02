@@ -741,6 +741,15 @@ describe('POST /api/chat/completions — bounds on an unauthenticated route', ()
     expect((await send('203.0.113.91')).status).toBe(200)
   })
 
+  it('charges for what the model is sent: not padding, and a picture at a flat rate', async () => {
+    const env = { CATALOG_DB: asD1(seedFixtures({ count: 0 })), ORBIT_ADDRESS_DAILY_NEURONS: '120' }
+    const send = (body: unknown) => onRequestPost(ctx({ body, headers: { 'cf-connecting-ip': '203.0.113.92' }, run: vi.fn(ok()), env }))
+    const picture = { type: 'image_url', image_url: { url: `data:image/png;base64,${'A'.repeat(200_000)}` } }
+    // Either would be over 1,000 if its bytes were counted as text.
+    const messages = [{ role: 'user', content: [{ type: 'text', text: 'hi' }, picture] }]
+    expect((await send({ messages, stream: false, pad: 'x'.repeat(200_000) })).status).toBe(200)
+  })
+
   it('limits requests with no client address instead of skipping the limit', async () => {
     const send = () => onRequestPost(ctx({ body: { messages: MESSAGES, stream: false }, headers: { 'cf-connecting-ip': null }, run: ok() }))
     for (let i = 0; i < RATE_LIMIT; i++) expect((await send()).status).toBe(200)

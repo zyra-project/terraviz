@@ -378,17 +378,6 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
   if (!checked.ok) return jsonError(checked.error, checked.status)
   const truncated = checked.messages
 
-  // After the checks, so a refused request costs the caller nothing. Typed
-  // as a spent quota, which the SPA already answers by using its local
-  // engine, saying so, and not retrying.
-  const estimate = estimateNeurons(raw.byteLength - checked.imageBytes, checked.images, DEFAULT_MAX_TOKENS)
-  if (!(await chargeDay(context.env, context.request.headers.get('CF-Connecting-IP') ?? 'anon', estimate))) {
-    return new Response(
-      JSON.stringify({ error: { message: 'Daily limit reached. It starts again at midnight UTC.', type: 'quota_exhausted', code: 'daily_limit' } }),
-      { status: 429, headers: { ...cors, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } },
-    )
-  }
-
   // Strip tools on models that don't support function calling. Tool-call-
   // driven action cards only work with models listed in TOOL_CALLING_MODELS;
   // for everything else the client-side local engine yields action cards
@@ -399,6 +388,19 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
   }
 
   const hasTools = supportsTools && !!body.tools?.length
+
+  // Charged for what the model is sent, not for the body it came in. Typed
+  // as a spent quota, which the SPA already answers by using its local
+  // engine and not retrying.
+  const sent = JSON.stringify([truncated, hasTools ? body.tools : null])
+  const estimate = estimateNeurons(cfModel, new TextEncoder().encode(sent).length - checked.imageBytes, checked.images, DEFAULT_MAX_TOKENS)
+  if (!(await chargeDay(context.env, context.request.headers.get('CF-Connecting-IP') ?? 'anon', estimate))) {
+    return new Response(
+      JSON.stringify({ error: { message: 'Daily limit reached. It starts again at midnight UTC.', type: 'quota_exhausted', code: 'daily_limit' } }),
+      { status: 429, headers: { ...cors, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } },
+    )
+  }
+
   const hasImages = messagesContainImages(truncated)
   const isLegacyVision = LEGACY_VISION_MODELS.has(cfModel)
   const isNativeMultimodal = NATIVE_MULTIMODAL_MODELS.has(cfModel)

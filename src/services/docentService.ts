@@ -2439,8 +2439,16 @@ export async function* processMessage(
     }
   }
 
-  // Local text fallback (actions already yielded above)
+  // Local fallback. With the LLM on, the local actions were held back for
+  // it above, so they go out here: the text refers to them.
   logger.warn('[Docent] Using local engine for text')
+  for (const action of localResponse.actions ?? []) {
+    if (action.type === 'load-dataset') {
+      if (yieldedIds.has(action.datasetId)) continue
+      yieldedIds.add(action.datasetId)
+    }
+    yield { type: 'action', action }
+  }
   yield { type: 'delta', text: localResponse.text }
   yield { type: 'done', fallback: true }
 }
