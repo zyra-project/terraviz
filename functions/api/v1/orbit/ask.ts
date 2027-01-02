@@ -87,6 +87,7 @@ import {
   inCrisis,
   inDanger,
   matchByWords,
+  oneLine,
   parseQuestion,
   replySchema,
   type FoundDataset,
@@ -247,15 +248,16 @@ export const onRequestPost: PagesFunction<CatalogEnv> = async context => {
   } catch {
     return refuse(400, 'invalid_request', 'The request is not valid JSON.')
   }
+  // Before anything that can run out or be wrong with the rest of the
+  // request. Past its limits a website is not looked up, so any page can be
+  // sent this: it is fixed words, costs nothing and says nothing about the
+  // list.
+  if (inCrisis(oneLine((body as { question?: unknown } | null)?.question, MAX_BODY_BYTES))) {
+    return respond(200, { answer: CRISIS, mood: 'solemn', act: null, suggestions: [], fallback: null }, cors)
+  }
   const parsed = parseQuestion(body)
   if (!parsed.ok) return refuse(400, 'invalid_request', parsed.message)
   const ask = parsed.value
-  // Before anything that can run out. Past its limits a website is not
-  // looked up, so any page can be sent this: it is fixed words, costs
-  // nothing and says nothing about the list.
-  if (inCrisis(ask.question)) {
-    return respond(200, { answer: CRISIS, mood: 'solemn', act: null, suggestions: [], fallback: null }, cors)
-  }
   if (!place) return tooMany(who.wait, cors)
   const wait = place.kind === 'key' && ask.visitor ? visitorWait(`${place.id}/${ask.visitor}`) : 0
   if (wait) return tooMany(wait, cors)

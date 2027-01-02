@@ -104,7 +104,7 @@ export interface OrbitQuestion {
   question: string
   /** The id on the globe, or ''. */
   dataset: string
-  /** The moment the globe is showing, as `YYYY-MM-DD HH:MM`, or ''. */
+  /** The moment the globe is showing, as {@link moment} writes it, or ''. */
   time: string
   /** The id Orbit last offered, or '', so "yes" can load it. */
   offered: string
@@ -131,7 +131,8 @@ const MOMENT = /^\d{4}-\d\d-\d\d(?:T\d\d:\d\d(?::\d\d(?:\.\d{1,3})?)?Z)?$/
 function moment(value: unknown): string {
   if (typeof value !== 'string' || !MOMENT.test(value)) return ''
   const at = new Date(value)
-  if (Number.isNaN(at.getTime())) return ''
+  // February 31 parses as March 3.
+  if (Number.isNaN(at.getTime()) || at.toISOString().slice(0, 10) !== value.slice(0, 10)) return ''
   return value.length === 10 ? at.toISOString().slice(0, 10) : `${at.toISOString().slice(0, 16).replace('T', ' ')} UTC`
 }
 
@@ -147,7 +148,8 @@ export function parseQuestion(raw: unknown): { ok: true; value: OrbitQuestion } 
   // visitors are not being paced.
   if (body.visitor !== undefined && !idOr(body.visitor)) return { ok: false, message: '`visitor` must be 1 to 64 letters, digits, `-` or `_`.' }
   const time = moment(body.time)
-  if (body.time !== undefined && !time) return { ok: false, message: '`time` must be a UTC date or time, such as 2005-08-28 or 2005-08-28T12:00:00Z.' }
+  // A script with no time to send may send an empty one.
+  if (body.time !== undefined && body.time !== null && body.time !== '' && !time) return { ok: false, message: '`time` must be a UTC date or time, such as 2005-08-28 or 2005-08-28T12:00:00Z.' }
   if (body.can !== undefined && !Array.isArray(body.can)) return { ok: false, message: '`can` must be a list.' }
   if (body.history !== undefined && !Array.isArray(body.history)) return { ok: false, message: '`history` must be a list.' }
   const can = body.can as unknown[] | undefined
@@ -203,7 +205,7 @@ const ACT_RULES: Record<OrbitActType, string> = {
 const LEGENDS: Record<Legend['kind'], (legend: Legend) => string> = {
   text: legend => (legend.kind === 'text' ? oneLine(legend.text, LEGEND_TEXT_MAX) : ''),
   unread: () => 'you have not read it, so you do not know what its colors mean. It is shown with the dataset.',
-  none: () => 'this dataset has none, so you do not know what its colors mean.',
+  none: () => 'there is none to go by, so you do not know what its colors mean.',
 }
 
 const day = (value: string | null): string => (value && /^\d{4}-\d\d-\d\d/.test(value) ? value.slice(0, 10) : '')
@@ -321,19 +323,19 @@ const NOT = /\b(?:do not|don.?t|never|without|not|stop|no)\b/i
 const CLAIMS =
   /^here(?:.s| is| are) (?:the|a|an|your|our)\b|^now (?:showing|loading|playing)\b|\b(?:is|are|now|been) (?:now )?(?:shown|displayed|loaded|showing|on the globe)\b|\b(?:i.ve|i have|i) (?:put|loaded)\b|\bi.m (?:showing|loading|putting)\b|\bis loading\b/i
 // The model cannot see the globe, and told not to, it still says "I see
-// California as gold to yellow". A visitor who names the color, or asks
-// what the colors mean, is asking about the legend and not the place.
-// English only, like the checks above.
-const COLOR = 'black|white|gr[ae]y|red|orange|yellow|green|cyan|teal|blue|purple|violet|magenta|pink|brown|gold|tan'
-const NAMES_COLOR = new RegExp(`\\b(?:${COLOR})\\b|\\bcolou?rs\\b|\\b(?:legend|scale|key)\\b`, 'i')
-const SEES = new RegExp(
-  `\\b(?:i (?:can )?see\\b.*\\b(?:${COLOR})|(?:appears?|looks?|is|it.s|are|shown|shows up|likely) (?:to be |mostly |likely |shown |colou?red |as |in |a |an )*(?:(?:very|dark|deep|light|pale|bright)[ -])*(?:${COLOR}))\\b`,
-  'i',
-)
-// Only for a question that can be about the map: "Tell me about the ocean"
-// may be told that the ocean looks blue.
-const ABOUT_MAP = /^\W*(?:how|where|is|are|does)\b|\bwhat colou?r\b|\b(?:here|map|globe|now|today|currently|dataset)\b/i
+// California as gold to yellow". So when a question is about a place on
+// the map and the visitor named no color, an answer that names one made it
+// up. Narrow on purpose, as it throws an answer away: a place is a word
+// with a capital, or "here". English only, like the checks above.
+const COLOR =
+  /\b(?:black|white|gr[ae]y|red|orange|yellow|green|cyan|teal|blue|purple|violet|magenta|pink|brown|gold|tan|crimson|maroon|lavender|lime|navy|olive|salmon|peach|cream|mint)\b/
+const AT_PLACE = /\s(?!Orbit\b|I\b|Earth\b|NOAA\b)[A-Z][a-z]{2,}|\bhere\b/
+const READS_MAP = /\bwhat colou?r\b|\bhow (?!do|does|did|can|come|many)\w+ (?:is|are)\b|\b(?:map|globe|here|now|today|currently|what about)\b/i
+const ASKS_COLORS = /\bcolou?rs\b|\blegend\b/i
+const SAYS_BLIND = /\b(?:can.?t|cannot) (?:\w+ )?(?:see|tell)\b/i
 export const CANT_SEE = "I can't see the globe from here. Find the place you mean, and check its color against the legend if there is one."
+const madeUpColor = (q: string, answer: string): boolean =>
+  AT_PLACE.test(q) && READS_MAP.test(q) && !COLOR.test(q) && !ASKS_COLORS.test(q) && COLOR.test(answer.toLowerCase()) && !SAYS_BLIND.test(answer)
 const MISSED = "I couldn't do that just now. Try asking another way."
 
 export type OrbitAct =
@@ -410,7 +412,8 @@ export function checkReply(text: string | null, ask: OrbitQuestion, found: Found
   // the true answer to a question about it.
   if (!act && CLAIMS.test(answer) && (wantsToSee(q) || (raw.act !== 'none' && raw.act !== undefined))) missed()
 
-  if (ask.dataset && ABOUT_MAP.test(q) && !NAMES_COLOR.test(q) && SEES.test(answer)) {
+  // Never in place of advice to somebody who may be in danger.
+  if (ask.dataset && !act && raw.topic === 'globe' && !inDanger(q) && !ADVISES.test(answer) && madeUpColor(q, answer)) {
     answer = CANT_SEE
     if (!grave) mood = 'unsure'
   }

@@ -183,13 +183,14 @@ time:
 Keeping those readings would only have kept the mistakes. So the texts in
 `functions/api/v1/_lib/legend-texts.ts` were written from the pictures at
 full size (by Claude, in the pull request that added them), with the
-colors of smooth scales checked against the picture's pixels. **A person
-should check them too**, as with `CHECKED`. They cover 84 of the 85; the
+colors of smooth scales checked against the picture's pixels, and then
+compared with every picture by a second AI reviewer, which found a wrong
+unit. **A person should check them too**, as with `CHECKED`. They cover 84 of the 85; the
 last picture's address no longer answers.
 
 - A text belongs to one picture, by its SHA-256 or, for the imported
-  Science On a Sphere legends, by `legacy_id`. A new upload stops using
-  the old text.
+  Science On a Sphere legends, by `legacy_id`. A new upload or address
+  stops using the old text.
 - A dataset with a `color_scale` and no text is described from its
   numbers, in the publisher's units.
 - With neither, the model is told that it does not know, and sends the
@@ -199,10 +200,13 @@ Two things came out of asking the real model. Written as "0.64 to 1.3:
 yellow", it gave yellow the range after it; written color first, all 11
 color questions were right. And it says what it sees on a globe it cannot
 see ("I see California as gold to yellow"). The prompt has an example
-against that, and `checkReply` replaces an answer that names a color the
-visitor did not, when the question can be about the map. That check reads
-English only and looks for colors, so a made-up value with no color in it
-("warmest in the Pacific, about 90 degrees") can still get through.
+against that. `checkReply` also replaces an answer that names a color,
+when the question is about a place on the map and named none. That check
+is narrow on purpose, since it throws an answer away, and never touches
+advice to someone in danger. It reads English only and knows a place by
+its capital letter, so a made-up color can still get through ("what color
+is texas"), and so can a made-up value with no color in it ("warmest in
+the Pacific, about 90 degrees").
 
 **Left out on purpose:** sending the model a picture of the globe, since
 it misreads far simpler ones, and reading values at a place, which 8

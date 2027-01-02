@@ -25,8 +25,8 @@ For places that ask this node's Orbit (`POST /api/v1/orbit/ask`):
   `color_scale`. For any other legend it says it can't tell, and points
   to the picture.
 - A place can send `time`, the moment its dataset is showing.
-- It no longer claims to see colors on a globe it can't see, and no
-  longer turns away "What does this dataset show?".
+- It is told, and mostly held, not to claim to see colors on a globe it
+  can't see, and it no longer turns away "What does this dataset show?".
 - **To do for a node with its own legends:** add a text to
   `functions/api/v1/_lib/legend-texts.ts`. No migration.
 

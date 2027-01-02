@@ -15,8 +15,8 @@
  * **An entry belongs to one picture.** An uploaded legend has its SHA-256
  * in its reference, which has to match. The Science On a Sphere legends
  * were copied in under plain names, so those go by `legacy_id`: any node
- * that imported that catalog has them. Uploading a new legend changes the
- * reference, and the old text stops being used.
+ * that imported that catalog has them. Uploading a legend, or pointing to
+ * one elsewhere, changes the reference, and the old text stops being used.
  *
  * To add one, look at the picture at full size and write only what it
  * shows: what is measured, the units as printed, and each color with its
@@ -39,7 +39,7 @@ interface LegendText {
 }
 
 const TSUNAMI =
-  'Tsunami wave amplitude. Blue to green: 0 to 0.3 meters (0 to about 1 foot). Yellow to orange: 0.3 to 1 meter (about 1 to 3 feet). Pink to red: 1 to 3 meters (about 3 to 10 feet). Deep red: above 3 meters (above 10 feet).'
+  'Tsunami wave amplitude. Blue to green: 0 to 0.3 meters (0 to about 1 foot). Yellow to orange: 0.3 to 1 meter (about 1 to 3 feet). Pink to red: 1 to 3 meters (about 3 to 10 feet). Deep red: above 3 meters (above 10 feet). No color: below 0.'
 const PLATES = 'Lines are plate boundaries. Red: divergent. Purple: convergent. Green: transform.'
 const QUAKES =
   'Earthquake depth in kilometers. Red: 0 to 25. Orange: 25 to 50. Yellow: 50 to 100. Green: 100 to 200. Blue: 200 to 400. Purple: 400 to 800.'
@@ -55,7 +55,7 @@ export const LEGEND_TEXTS: readonly LegendText[] = [
   {
     sha256: 'a8c9b7a6204e1d6fed4d36aee5176999426a991987d391f43aa53c4fabda2c3a',
     legacy: ['INTERNAL_SOS_770'],
-    text: 'Argo floats by the country that deployed them, with how many each has, 4,133 in all. Blue: United States (2,333). Crimson: Australia (310). Green: France (288). Yellow: Germany (260). Orange: Canada (197). Purple: Japan (161). Cyan: United Kingdom (133). Magenta: Italy (84). Lime: India (75). Pink: China (70). Teal: European Union (53). Lavender: Norway (38). Brown: Netherlands (35). Cream: Spain (19). Dark red: Korea (18). Mint: New Zealand (17). Olive: Poland (10). Peach: Bulgaria (10). Navy: Ireland (9). Maroon: Greece (6). Bright green: Finland (3). Mustard: Denmark (3). Gray: Colombia (1).',
+    text: 'Argo floats by the country that deployed them, with how many each has, 4,133 in all. Blue: United States (2,333). Bright crimson: Australia (310). Green: France (288). Yellow: Germany (260). Orange: Canada (197). Purple: Japan (161). Cyan: United Kingdom (133). Magenta: Italy (84). Lime: India (75). Pink: China (70). Teal: European Union (53). Lavender: Norway (38). Brown: Netherlands (35). Cream: Spain (19). Maroon, the darkest red: Korea (18). Mint: New Zealand (17). Olive: Poland (10). Peach: Bulgaria (10). Navy: Ireland (9). Deep crimson: Greece (6). Bright green: Finland (3). Mustard: Denmark (3). Gray: Colombia (1).',
   },
   // Sea Ice Age - 1984-2020 (Arctic Only)
   {
@@ -91,7 +91,7 @@ export const LEGEND_TEXTS: readonly LegendText[] = [
   {
     sha256: '8de2fd4ae3052f5d27167ac981b473b66ee8298a945fad400d55314fc8e48f14',
     legacy: ['INTERNAL_SOS_432_VIDEO'],
-    text: 'Sea surface salinity in practical salinity units, from 20 to 38. The least salty water, at 20, is dark blue. As it gets saltier it goes through blue, light blue, green, yellow, and red, to dark red and then gray at 38. Only the two ends are labeled.',
+    text: 'Sea surface salinity in practical salinity units, from 20 to 38. The least salty water, at 20, is dark blue. As it gets saltier it goes through blue, light blue, a narrow band of dull purple, green, yellow, orange, and red, to dark red and then pinkish gray at 38. Only the two ends are labeled.',
   },
   // Ocean Acidification: Saturation State
   {
@@ -145,7 +145,7 @@ export const LEGEND_TEXTS: readonly LegendText[] = [
   {
     sha256: '1fb4743ae6defcc90746df14120fa4b4ce437d8d643582771c12824c6f5c18cc',
     legacy: ['INTERNAL_SOS_25_VIDEO'],
-    text: 'Carbon dioxide in parts per million. Purple to blue: 365. Blue: 370. Cyan: 375. Green: 380. Yellow-green: 385. Yellow: 390. Orange: 395. Red: 400. Magenta-purple: above 400.',
+    text: 'Carbon dioxide in parts per million. Purple: below 365. Blue-violet: 365. Blue: 370. Cyan: 375. Green: 380. Yellow-green: 385. Yellow: 390. Orange: 395. Red: 400. Dark magenta: above 400. Purple is the low end and magenta the high end.',
   },
   // Biosphere: Marine Chlorophyll Concentration and Land Vegetation
   {
@@ -169,7 +169,7 @@ export const LEGEND_TEXTS: readonly LegendText[] = [
   {
     sha256: '89b95e6b403d32782ab3c539733dc7d24650b65d80b265fa38f3c90b92a99171',
     legacy: ['INTERNAL_SOS_630_VIDEO'],
-    text: 'Four kinds of phytoplankton, each from 0 to 5 millimoles of phosphorus per cubic meter. Green: Prochlorococcus. Cyan: Synechococcus. Yellow: flagellates. Red: diatoms. The brighter the color, the more there is. Black is none.',
+    text: 'Four kinds of phytoplankton, each from 0 to 5 millimoles of phosphorus per square meter. Green: Prochlorococcus. Cyan: Synechococcus. Yellow: flagellates. Red: diatoms. The brighter the color, the more there is. Black is none.',
   },
   // Atmospheric Chemistry: GEOS-5 Model
   {
@@ -235,7 +235,7 @@ export const LEGEND_TEXTS: readonly LegendText[] = [
   {
     sha256: '956e9600af55b3255c6839f4a86580eac167f1ddb4fbcbd44a0b59910d77df84',
     legacy: ['INTERNAL_SOS_474_ONLINE'],
-    text: 'Number of different species. Black: 0. Dark purple: 10. Purple to pink-red: between 10 and 100. Orange-red: 100. Bright yellow: 350. The steps are not even: 0 to 10 covers about a third of the scale.',
+    text: 'Number of different species. Black: 0. Dark purple: 10. Purple to pink-red: between 10 and 100. Orange-red: 100. Bright yellow: 350. The steps are not even: 0 to 10 covers more than a third of the scale.',
   },
   // Ocean Observing: Buoys, Floats and Moorings
   {
@@ -247,7 +247,7 @@ export const LEGEND_TEXTS: readonly LegendText[] = [
   {
     sha256: 'fe4e2a601f0904d2afe1a9c28d79d370ddc5ff3e7dd64f259fc14506b2bdc47c',
     legacy: ['INTERNAL_SOS_499_ONLINE'],
-    text: 'Two gases, each in the whole column of air. Carbon dioxide, in parts per million by volume. Near black: 375. Blue-gray: 380. Dark red-brown: 385. Light purple: 390. Dark pink: 395. Between 380 and 385 it goes through green, tan, and red. Carbon monoxide, in units of 10 to the 18th molecules per square centimeter. Black: 0. Gray: 3. Light gray: 6.',
+    text: 'Two gases, each in the whole column of air. Carbon dioxide, in parts per million by volume. Near black: 375. Blue-gray: 380. Dark red-brown: 385. Light purple: 390. Dark pink: 395. Between 380 and 385 it goes through blue-green, yellow, orange, and red. Between 385 and 390 it is very dark purple. Carbon monoxide, in units of 10 to the 18th molecules per square centimeter. Black: 0. Gray: 3. Light gray: 6.',
   },
   // Climate Model
   {
@@ -373,19 +373,19 @@ export const LEGEND_TEXTS: readonly LegendText[] = [
   {
     sha256: 'c121d3eacc056774b1cddf96785a95a87da06e00c0fa557387b14085736246f7',
     legacy: ['INTERNAL_SOS_381_ONLINE'],
-    text: 'Elevation on the Moon in meters. Pink-violet: -9,150, the lowest. Purple: -5,168. Light blue: -1,186. Green: around 1,000 to 2,000. Pale yellow: 2,796. Orange-red: 4,787. White to light gray: 8,769 to 10,760, the highest.',
+    text: 'Elevation on the Moon in meters. Pink-violet: -9,150, the lowest. Purple: -5,168. Light blue: -1,186. Green: between -1,186 and 2,796. Pale yellow: 2,796. Orange-red: 4,787. Red to pink: between 4,787 and 8,769. White to light gray: 8,769 to 10,760, the highest.',
   },
   // Tsunami: Asteroid Impact - 66 Million Years Ago
   {
     sha256: 'de808d22967cf4dc8e7cefed759cfff719fb0b529d079be7b1b995ca2481b7c5',
     legacy: ['INTERNAL_SOS_744_ONLINE'],
-    text: 'Tsunami wave amplitude in meters. Dark blue: -5 and below. White: 0. Dark red: 5 and above. In between, below zero is light blue and above zero is yellow, orange, and red.',
+    text: 'Tsunami wave amplitude in meters. Dark blue: -5 and below. White: 0. Dark red: 5 and above. In between, below zero goes from bright blue to light blue, and above zero is yellow, orange, and red.',
   },
   // Ocean Surface Vorticity
   {
     sha256: '0a039da6fea6b4cbd7db555c8773a9f86b1db9e56d81780751402d7f9f8be133',
     legacy: ['INTERNAL_SOS_604_VIDEO'],
-    text: 'Relative vorticity, per day. Dark brown: -0.5. Orange-tan: -0.4. Gray-tan: -0.3. Dark teal: -0.2. Light blue: -0.1. Palest blue: 0. Pale yellow: 0.1. Light green: 0.2. Green: 0.3. Very dark green: 0.5.',
+    text: 'Relative vorticity, per day. Dark brown: -0.5. Orange-tan: -0.4. Gray-tan: -0.3. Dark teal: -0.2. Medium blue: -0.1. Light blue: 0. Palest blue: about 0.05. Pale yellow: 0.1. Light green: 0.2. Green: 0.3. Dark green: 0.4. Very dark green: 0.5.',
   },
   // Earthquakes - 2001-2015
   {
@@ -436,7 +436,7 @@ export const LEGEND_TEXTS: readonly LegendText[] = [
   // Earth Magnetic Anomaly Grid
   {
     sha256: '0762fa4ed00372fad2d695f5c001f78f2a8207c34d2c65c9724dbd8d3ed84156',
-    text: 'Magnetic anomaly in nanotesla. Very dark purple: -200 and below. Dark blue: -100. Blue: -50. White: 0. Orange: 50. Red-pink: 100. Purple: 200 and above.',
+    text: 'Magnetic anomaly in nanotesla. Very dark purple: -200 and below. Dark blue: -100. Blue: -50. Light blue: between -50 and 0. White: 0. Yellow: between 0 and 50. Orange: 50. Red-pink: 100. Purple: 200 and above.',
   },
 ]
 
@@ -461,33 +461,51 @@ export function colorName(r: number, g: number, b: number): string {
 /** Ranges narrower than this many codes join their neighbor, so a smooth
  *  ramp does not list the slivers between two names. */
 const MIN_RUN = 6
+/** More codes than this under a neighbor's name, and the list would be
+ *  wrong: a scale of many thin stripes. */
+const MAX_HIDDEN = 40
+// A unit and not a sentence: a publisher writes it, and it goes where the
+// model is told to repeat what it reads.
+const UNITS = /^[\p{L}\p{N}\p{No} %°/^*.()·⋅×⁻−-]{1,24}$/u
 
 /** The same for a dataset that carries its scale as numbers: read from
  *  the numbers, so nobody has to look at a picture. Values keep the units
  *  the publisher gave. Null when the scale is unusable. */
 export function describeColorScale(raw: string | null | undefined): string | null {
   const scale = parseColorScale(raw)
-  if (!scale) return null
+  if (!scale || (scale.units && !UNITS.test(scale.units))) return null
   const lut = buildColorScaleLut(scale)
   const from = scale.dataMinLuma ?? 0
-  let first = from
-  while (first < 255 && lut[first * 4 + 3] === 0) first++
-  if (first >= 255) return null
   const runs: Array<{ start: number; name: string }> = []
-  for (let code = first; code <= 255; code++) {
-    const name = colorName(lut[code * 4], lut[code * 4 + 1], lut[code * 4 + 2])
+  let hidden = 0
+  for (let code = from; code <= 256; code++) {
+    const name = code > 255 ? '' : lut[code * 4 + 3] === 0 ? 'clear' : colorName(lut[code * 4], lut[code * 4 + 1], lut[code * 4 + 2])
     const last = runs.at(-1)
     if (last?.name === name) continue
-    if (last && code - last.start < MIN_RUN) runs.pop()
-    if (runs.at(-1)?.name !== name) runs.push({ start: last && code - last.start < MIN_RUN ? last.start : code, name })
+    let start = code
+    if (last && code - last.start < MIN_RUN && (runs.length > 1 || name)) {
+      hidden += code - last.start
+      runs.pop()
+      // A sliver at the top joins the range below it, others the next.
+      if (name) start = last.start
+    }
+    if (name && runs.at(-1)?.name !== name) runs.push({ start, name })
   }
-  if (runs.length > 1 && 256 - runs[runs.length - 1].start < MIN_RUN) runs.pop()
-  const units = scale.units ? ` ${scale.units}` : ''
-  const value = (code: number): string => String(Number(lumaToValue(code, scale).toPrecision(2)))
+  if (hidden > MAX_HIDDEN || runs.every(run => run.name === 'clear')) return null
+  // Enough places to tell the colors apart whatever the scale starts at:
+  // two digits turned 1000 to 1040 hPa into "1000 to 1000".
+  const places = Math.min(20, Math.max(0, 2 - Math.floor(Math.log10(Math.abs(scale.vmax - scale.vmin)))))
+  const value = (code: number): string =>
+    code <= from ? String(scale.vmin) : code >= 255 ? String(scale.vmax) : String(Number(lumaToValue(code, scale).toFixed(places)))
+  const units = scale.units && scale.units !== '1' ? `, in ${scale.units}` : ''
   const named = runs.map((run, i) => `${run.name}: ${value(run.start)} to ${value(runs[i + 1]?.start ?? 255)}`)
-  const text = `What each color means${units ? `, in${units}` : ''}. ${named.join('. ')}.${first > from ? ` Anything under about ${value(first)}${units} is left clear.` : ''}`
+  const text = `What each color means${units}. ${named.join('. ')}.${runs.some(run => run.name === 'clear') ? ' Clear means nothing is drawn there.' : ''}`
   return text.length <= LEGEND_TEXT_MAX ? text : null
 }
+
+/** A legend the import or its copy into R2 put there, and not one somebody
+ *  chose since: `cli/migrate-r2-assets.ts` writes the first form. */
+const IMPORTED = /^r2:datasets\/[^/]+\/legend\.\w+$|^https:\/\/(?:d3sik7mbbzunjo\.cloudfront\.net|s3\.amazonaws\.com\/metadata\.sosexplorer\.gov)\//
 
 /** What is known about a dataset's colors. `unread` is a legend nobody
  *  has put into words; `none` is a dataset without one. */
@@ -497,6 +515,6 @@ export function legendOf(row: Pick<DatasetRow, 'legend_ref' | 'legacy_id' | 'col
   const ref = row.legend_ref
   const digest = ref ? /\/by-digest\/sha256\/([0-9a-f]{64})\//.exec(ref)?.[1] : undefined
   const text =
-    (digest ? byDigest.get(digest) : ref && row.legacy_id ? byLegacyId.get(row.legacy_id) : undefined) ?? describeColorScale(row.color_scale)
+    (digest ? byDigest.get(digest) : ref && IMPORTED.test(ref) && row.legacy_id ? byLegacyId.get(row.legacy_id) : undefined) ?? describeColorScale(row.color_scale)
   return text ? { kind: 'text', text } : { kind: ref ? 'unread' : 'none' }
 }
