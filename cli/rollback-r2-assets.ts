@@ -82,6 +82,7 @@ interface DatasetRow {
   title?: string
   thumbnail_ref: string | null
   legend_ref: string | null
+  legend_description?: string | null
   caption_ref: string | null
   color_table_ref: string | null
 }
@@ -242,6 +243,9 @@ async function rollbackOneAsset(
   // Stage 2 — PATCH back to the original URL. Commit point.
   const patched = await ctx.client.updateDataset<DatasetUpdateEnvelope>(datasetId, {
     [column]: toUrl,
+    // The same picture at its old address: without this the node clears
+    // the words written for it.
+    ...(assetType === 'legend' && row.legend_description ? { legend_description: row.legend_description } : {}),
   })
   if (!patched.ok) {
     const msg =

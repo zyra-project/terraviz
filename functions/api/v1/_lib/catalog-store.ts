@@ -35,6 +35,9 @@ export interface DatasetRow {
   sphere_thumbnail_ref: string | null
   sphere_thumbnail_ref_lg: string | null
   legend_ref: string | null
+  /** What the legend picture says, written by a person (migration 0066).
+   * Optional because a database without 0066 has no such column. */
+  legend_description?: string | null
   caption_ref: string | null
   website_link: string | null
   start_time: string | null

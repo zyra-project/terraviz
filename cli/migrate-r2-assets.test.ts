@@ -72,6 +72,7 @@ interface PublisherRow {
   data_ref: string
   thumbnail_ref: string | null
   legend_ref: string | null
+  legend_description?: string | null
   caption_ref: string | null
   color_table_ref: string | null
   published_at: string | null
@@ -94,6 +95,8 @@ function makeRow(over: Partial<PublisherRow> = {}): PublisherRow {
     ...over,
   }
 }
+
+const DESCRIBED = 'Red: 5.'
 
 interface FakeClientOptions {
   rows?: PublisherRow[]
@@ -358,6 +361,7 @@ describe('runMigrateR2Assets — live migration', () => {
         makeRow({
           id: 'DS_A',
           thumbnail_ref: `${NOAA}/a/thumb.jpg`,
+          legend_description: DESCRIBED,
           legend_ref: `${NOAA}/a/legend.png`,
         }),
       ],
@@ -382,6 +386,8 @@ describe('runMigrateR2Assets — live migration', () => {
     const patchBody = handles.updateDataset.mock.calls[0][1] as Record<string, unknown>
     expect(patchBody.thumbnail_ref).toBe('r2:datasets/DS_A/thumbnail.jpg')
     expect(patchBody.legend_ref).toBe('r2:datasets/DS_A/legend.png')
+    // Words written for the picture go with it; none are made up.
+    expect(patchBody.legend_description).toBe(DESCRIBED)
     // Telemetry: one event per asset, both ok.
     expect(events).toHaveLength(2)
     for (const e of events) {

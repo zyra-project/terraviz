@@ -763,6 +763,10 @@ export async function createDataset(
   const volumeChosen = VOLUME_COLUMNS.some(column => body[column] != null && body[column] !== '')
   const volumeColumns = volumeChosen ? `, ${VOLUME_COLUMNS.join(', ')}` : ''
   const volumeMarks = volumeChosen ? ',?,?,?,?' : ''
+  // And the legend's description (0066), for the same reason.
+  const legendDescription = normalizeOptionalString(body.legend_description ?? undefined)
+  const legendColumn = legendDescription ? ', legend_description' : ''
+  const legendMark = legendDescription ? ',?' : ''
   const insert = db
     .prepare(
       `INSERT INTO datasets (
@@ -776,8 +780,8 @@ export async function createDataset(
          celestial_body, radius_mi, lon_origin, is_flipped_in_y,
          render_encoding, color_scale, playback_fps,
          bbox_provenance, bbox_evidence, temporal_semantics, temporal_evidence, resource_kind,
-         schema_version, created_at, updated_at, published_at, publisher_id${volumeColumns}${noticeColumns}
-       ) SELECT ?,?,(SELECT node_id FROM node_identity LIMIT 1),?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?${volumeMarks}${noticeMarks}${noticeGuard}`,
+         schema_version, created_at, updated_at, published_at, publisher_id${legendColumn}${volumeColumns}${noticeColumns}
+       ) SELECT ?,?,(SELECT node_id FROM node_identity LIMIT 1),?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?${legendMark}${volumeMarks}${noticeMarks}${noticeGuard}`,
     )
     .bind(
       id,
@@ -857,6 +861,7 @@ export async function createDataset(
       now,
       null,
       publisher.id,
+      ...(legendDescription ? [legendDescription] : []),
       // A draft's volume is checked a field at a time (the validator);
       // the four together are the publish check's (`volume-publish.ts`).
       ...(volumeChosen ? VOLUME_COLUMNS.map(column => normalizeOptionalString(body[column] ?? undefined)) : []),
@@ -1143,6 +1148,20 @@ export async function updateDataset(
   if (body.data_ref !== undefined) set('data_ref', body.data_ref)
   if (body.thumbnail_ref !== undefined) set('thumbnail_ref', body.thumbnail_ref)
   if (body.legend_ref !== undefined) set('legend_ref', body.legend_ref)
+  // The description goes with the picture it was written for, so a new
+  // picture without one clears it (0066).
+  if (body.legend_description !== undefined) {
+    const description = normalizeOptionalString(body.legend_description ?? undefined)
+    // A clear names the column only when there is something to clear, so
+    // it works on a database without the migration.
+    if (description || currentMetadata.legend_description) set('legend_description', description)
+  } else if (
+    currentMetadata.legend_description &&
+    body.legend_ref !== undefined &&
+    (body.legend_ref || null) !== (currentMetadata.legend_ref || null)
+  ) {
+    set('legend_description', null)
+  }
   if (body.caption_ref !== undefined) set('caption_ref', body.caption_ref)
   if (body.color_table_ref !== undefined) set('color_table_ref', body.color_table_ref)
   if (body.probing_info !== undefined) set('probing_info', body.probing_info)

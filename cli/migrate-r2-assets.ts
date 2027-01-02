@@ -99,6 +99,7 @@ interface PublisherDatasetRow {
   data_ref: string
   thumbnail_ref: string | null
   legend_ref: string | null
+  legend_description?: string | null
   caption_ref: string | null
   color_table_ref: string | null
   published_at: string | null
@@ -439,6 +440,10 @@ async function migrateOne(
     if (r.outcome === 'ok') updates[column] = `r2:${r.r2Key}`
   }
   if (Object.keys(updates).length === 0) return results
+
+  // The same picture at a new address: say so, or the node clears the
+  // words written for it.
+  if (updates.legend_ref && row.legend_description) updates.legend_description = row.legend_description
 
   // Single PATCH per row covering every asset that succeeded.
   const patched = await deps.client.updateDataset<DatasetUpdateEnvelope>(row.id, updates)

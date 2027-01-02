@@ -79,6 +79,7 @@ interface RowState {
   title?: string
   thumbnail_ref: string | null
   legend_ref: string | null
+  legend_description?: string | null
   caption_ref: string | null
   color_table_ref: string | null
 }
@@ -147,6 +148,7 @@ describe('runRollbackR2Assets — single-row', () => {
     const row = makeRow({
       thumbnail_ref: 'r2:datasets/X/thumbnail.jpg',
       legend_ref: 'r2:datasets/X/legend.png',
+      legend_description: 'Red: 5.',
       caption_ref: 'r2:datasets/X/caption.vtt',
       color_table_ref: 'r2:datasets/X/color-table.png',
     })
@@ -165,6 +167,8 @@ describe('runRollbackR2Assets — single-row', () => {
     // matching NOAA URL recovered from the snapshot.
     const patchBodies = handles.updateDataset.mock.calls.map(c => c[1] as Record<string, unknown>)
     const merged = Object.assign({}, ...patchBodies)
+    // Only the legend's own PATCH carries the words written for it.
+    expect(patchBodies.filter(b => 'legend_description' in b)).toEqual([{ legend_ref: NOAA_LEGEND, legend_description: 'Red: 5.' }])
     expect(merged).toMatchObject({
       thumbnail_ref: NOAA_THUMB,
       legend_ref: NOAA_LEGEND,

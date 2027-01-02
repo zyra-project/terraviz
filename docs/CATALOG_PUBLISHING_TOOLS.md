@@ -844,7 +844,8 @@ batch and under the write's own condition, so it exists exactly when
 the write lands (the node options are still audited after the write,
 best effort, like the rest of the publisher API). Four writes to a
 dataset row write no `dataset.*` row, and none touches its notice: a
-thumbnail, legend, caption or sphere thumbnail applied by `/complete`,
+thumbnail, legend, caption or sphere thumbnail applied by `/complete`
+(a new legend also clears `legend_description`, the words for the old one),
 the stamp that marks a row transcoding and its revert, and the
 background embedding and sphere-thumbnail jobs. A single
 dataset's choice is recorded on its `dataset.create` or

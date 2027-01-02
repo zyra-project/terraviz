@@ -828,10 +828,12 @@ export async function applyAssetAndMarkCompleted(
   verifiedDigest: string,
   now: string,
   audit?: DatasetWriteAudit,
+  /** Whether the row has a legend description for a new legend to clear. */
+  clearLegendDescription = false,
 ): Promise<{ applied: boolean }> {
   const results = await withDataNotices(async withNotices => {
     const statements = [
-      buildApplyAssetStatement(db, datasetId, upload, verifiedDigest, now, { onlyWhilePending: true }),
+      buildApplyAssetStatement(db, datasetId, upload, verifiedDigest, now, { onlyWhilePending: true, clearLegendDescription }),
       db
         .prepare(
           `UPDATE asset_uploads
@@ -1450,7 +1452,7 @@ function buildApplyAssetStatement(
   upload: AssetUploadRow,
   verifiedDigest: string,
   now: string,
-  options: { onlyWhilePending?: boolean } = {},
+  options: { onlyWhilePending?: boolean; clearLegendDescription?: boolean } = {},
 ): D1PreparedStatement {
   // With `onlyWhilePending` the row is written only while the upload is
   // still pending, read in the same statement: a duplicate /complete
@@ -1501,15 +1503,19 @@ function buildApplyAssetStatement(
   // template-interpolating them into the SQL is safe.
   const refColumn = AUX_REF_COLUMN[upload.kind]
   const jsonPath = `$.${AUX_DIGEST_KEY[upload.kind]}`
+  // A new legend picture drops the words written for the old one (0066);
+  // the same bytes again keep them.
+  const legendWords = options.clearLegendDescription && upload.kind === 'legend'
   return db
     .prepare(
       `UPDATE datasets
          SET ${refColumn} = ?,
              auxiliary_digests = json_set(COALESCE(auxiliary_digests, '{}'), '${jsonPath}', ?),
+             ${legendWords ? `legend_description = CASE WHEN json_extract(auxiliary_digests, '${jsonPath}') = ? THEN legend_description END,` : ''}
              updated_at = ?
        WHERE id = ?${pending}`,
     )
-    .bind(upload.target_ref, verifiedDigest, now, datasetId, ...pendingBinds)
+    .bind(upload.target_ref, verifiedDigest, ...(legendWords ? [verifiedDigest] : []), now, datasetId, ...pendingBinds)
 }
 
 /** Trusted upload boundary: invalidate source-bound facts atomically when
