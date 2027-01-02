@@ -66,7 +66,7 @@ import { extractModelText } from '../../_lib/workers-ai-text'
 import { isWorkersAiQuotaError } from '../../_lib/workers-ai-error'
 import { exhibitList } from '../_lib/exhibit-reads'
 import { serializeDataNotice } from '../_lib/dataset-serializer'
-import { legendOf } from '../_lib/legend-texts'
+import { legendOf } from '../_lib/legend-words'
 import { searchDatasets } from '../_lib/search-datasets'
 import {
   holdBudget,

@@ -263,7 +263,8 @@ describe('what goes in', () => {
       await post({ question: 'What does red mean?', dataset })
       return /^LEGEND: (.*)$/m.exec(promptOf(run)[0].content)?.[1]
     }
-    expect(await legend("legend_ref = 'r2:datasets/X/legend.png', legacy_id = 'INTERNAL_SOS_643_VIDEO'")).toMatch(/^Earthquake depth in kilometers\. Red: 0 to 25\./)
+    const scale = JSON.stringify({ vmin: 0, vmax: 9, units: 'km', stops: [{ t: 0, rgba: [255, 0, 0, 255] }, { t: 1, rgba: [255, 0, 0, 255] }] })
+    expect(await legend(`color_scale = '${scale}'`)).toBe('What each color means, in km. red: 0 to 9.')
     expect(await legend("legend_ref = 'https://x.example/legend.png'")).toMatch(/^you have not read it/)
     expect(await legend(null)).toMatch(/^there is none to go by/)
     expect(await legend(null, '')).toMatch(/no dataset is showing/)
@@ -471,6 +472,9 @@ describe('what comes out', () => {
     ['Why is the Pacific orange?', 'The Pacific appears orange because the water is about 73 degrees.'],
     ['What do the colors mean?', 'Cold water is blue and warm water is dark red.'],
     ['What does this show?', 'Sea ice. White is the thickest.'],
+    ['Is there a tornado in Texas now?', 'Take shelter immediately if you see a tornado. Texas is red.'],
+    ['Why is the Pacific Orange on this map?', 'The Pacific is orange because the water is about 73 degrees.'],
+    ['How do I read this map in the Arctic?', 'Blue means low sea ice concentration; white means high concentration.'],
     ['What color is the warmest water?', 'The warmest water is dark red.'],
     ['How do I read this map?', 'Warm water is red and cold water is blue.'],
     ['How bad is the drought in Texas now?', "I can't see it from here. Exceptional drought is dark red, so match Texas to that."],

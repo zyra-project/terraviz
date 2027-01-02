@@ -20,15 +20,14 @@ referenced in [`README.md`](README.md).
 
 For places that ask this node's Orbit (`POST /api/v1/orbit/ask`):
 
-- Orbit answers from a written description of the legend, for 84 of the
-  legends this project's node shows, or from the dataset's own
-  `color_scale`. For any other legend it says it can't tell, and points
-  to the picture.
+- For a dataset with a `color_scale`, Orbit answers from its numbers. For
+  a legend that is only a picture it says it can't tell, and points to
+  the picture.
 - A place can send `time`, the moment its dataset is showing.
 - It is told, and mostly held, not to claim to see colors on a globe it
   can't see, and it no longer turns away "What does this dataset show?".
-- **To do for a node with its own legends:** add a text to
-  `functions/api/v1/_lib/legend-texts.ts`. No migration.
+
+No migration.
 
 ---
 

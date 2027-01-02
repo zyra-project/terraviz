@@ -3,9 +3,9 @@
 > **Status: draft for review.** Step 1 is built: the answering service
 > and the list of places that may use it. The list starts empty, so
 > nothing changes for anyone until an admin adds a place. Step 2 is live:
-> Meteora asks this node. Step 3 is built for legends and dates, and
-> leaves pictures and values out on purpose. Steps 4 and 5 are
-> proposals.
+> Meteora asks this node. Step 3 is built for scales that come as
+> numbers and for dates; legends that are pictures need a written
+> description first. Steps 4 and 5 are proposals.
 
 Orbit answers questions on this site. It also stands beside a globe in
 Meteora, a walk-through virtual island, with its own copy of the
@@ -36,7 +36,7 @@ instructions, finds the datasets and checks the reply.
 |---|---|---|
 | 1 | `POST /api/v1/orbit/ask`, and "Places that can use Orbit" in the node profile | None: the list is empty |
 | 2 | Meteora's server asks with a key, and keeps its own code for when this is down | Meteora's Orbit gives this node's answers |
-| 3 | Better answers for everyone: written legends, and the date on the globe | Orbit can say what a color means |
+| 3 | Better answers for everyone: what the colors mean, and the date on the globe | Orbit can say what a color means |
 | 4 | This site's own chat moves to the service | One prompt to keep, and the open chat can close |
 | 5 | A script at a Second Life globe asks with a key | Orbit speaks in-world |
 
@@ -165,9 +165,9 @@ decision, not an edit. Carbon dioxide needs a new value each spring.
 
 ## What the colors mean
 
-85 of this node's 181 datasets have a picture of a legend, and 8 carry
-their scale as numbers. Orbit gets a legend as words, and the words are
-not the model's own.
+A dataset can carry its scale as numbers (`color_scale`), as a picture of
+a legend, or both. On this project's node, 8 of 181 datasets have numbers
+and 85 have a picture.
 
 **The model cannot be trusted to read one.** Asked on 2027-01-02 to
 describe ten legends, `llama-4-scout` got four wrong, sure of itself each
@@ -180,28 +180,27 @@ time:
 | Earthquake depth | An extra color, so every range after it was off by one |
 | Lightning Flash Rate | Units the picture does not print |
 
-Keeping those readings would only have kept the mistakes. So the texts in
-`functions/api/v1/_lib/legend-texts.ts` were written from the pictures at
-full size (by Claude, in the pull request that added them), with the
-colors of smooth scales checked against the picture's pixels, and then
-compared with every picture by a second AI reviewer, which found a wrong
-unit. **A person should check them too**, as with `CHECKED`. They cover 84 of the 85; the
-last picture's address no longer answers.
+So the model is never asked to read one here:
 
-- A text belongs to one picture, by its SHA-256 or, for the imported
-  Science On a Sphere legends, by `legacy_id`. A new upload or address
-  stops using the old text.
-- A dataset with a `color_scale` and no text is described from its
-  numbers, in the publisher's units.
-- With neither, the model is told that it does not know, and sends the
-  visitor to the legend.
+- A dataset with a `color_scale` is described from its numbers, in the
+  publisher's units.
+- With only a picture, the model is told that it does not know, and sends
+  the visitor to the legend.
+
+**Proposed next: a description on the dataset.** A publisher would write
+what the legend says beside the legend picture, and Orbit would read it.
+It would travel to other nodes as an optional wire field, and would serve
+as the picture's text for screen readers. In the STAC record it would be
+the `description` of the `legend` asset. A list of descriptions in this
+code was tried first and dropped: nodes hold different datasets, so a list
+by id serves only one of them.
 
 Two things came out of asking the real model. Written as "0.64 to 1.3:
 yellow", it gave yellow the range after it; written color first, all 11
 color questions were right. And it says what it sees on a globe it cannot
 see ("I see California as gold to yellow"). The prompt has an example
-against that. `checkReply` also replaces an answer that names a color,
-when the question is about a place on the map and named none. That check
+against that. `checkReply` also replaces an answer that gives a place on
+the map a color, when the question is about that place and named none. That check
 is narrow on purpose, since it throws an answer away, and never touches
 advice to someone in danger. It reads English only and knows a place by
 its capital letter, so a made-up color can still get through ("what color

@@ -37,7 +37,7 @@
  */
 
 import { exhibitPlainText } from './exhibit-text'
-import { LEGEND_TEXT_MAX, type Legend } from './legend-texts'
+import { LEGEND_TEXT_MAX, type Legend } from './legend-words'
 
 export const QUESTION_MAX = 300
 export const ANSWER_MAX = 700
@@ -96,7 +96,7 @@ export interface CurrentDataset extends FoundDataset {
   endTime: string | null
   /** The operator's notice on it, which an answer must not contradict. */
   notice: string | null
-  /** What its colors mean (`legend-texts.ts`). */
+  /** What its colors mean (`legend-words.ts`). */
   legend: Legend
 }
 
@@ -324,18 +324,33 @@ const CLAIMS =
   /^here(?:.s| is| are) (?:the|a|an|your|our)\b|^now (?:showing|loading|playing)\b|\b(?:is|are|now|been) (?:now )?(?:shown|displayed|loaded|showing|on the globe)\b|\b(?:i.ve|i have|i) (?:put|loaded)\b|\bi.m (?:showing|loading|putting)\b|\bis loading\b/i
 // The model cannot see the globe, and told not to, it still says "I see
 // California as gold to yellow". So when a question is about a place on
-// the map and the visitor named no color, an answer that names one made it
-// up. Narrow on purpose, as it throws an answer away: a place is a word
-// with a capital, or "here". English only, like the checks above.
-const COLOR =
-  /\b(?:black|white|gr[ae]y|red|orange|yellow|green|cyan|teal|blue|purple|violet|magenta|pink|brown|gold|tan|crimson|maroon|lavender|lime|navy|olive|salmon|peach|cream|mint)\b/
-const AT_PLACE = /\s(?!Orbit\b|I\b|Earth\b|NOAA\b)[A-Z][a-z]{2,}|\bhere\b/
+// the map and the visitor named no color, a sentence that gives the place
+// one is made up. Narrow on purpose, as it throws the answer away: a place
+// is a word with a capital, or "here", and "blue means low ice" is the
+// legend and stays. English only, like the checks above.
+const COLORS =
+  'black|white|gr[ae]y|red|orange|yellow|green|cyan|teal|blue|purple|violet|magenta|pink|brown|gold|tan|crimson|maroon|lavender|lime|navy|olive|salmon|peach|cream|mint'
+const COLOR = new RegExp(`\\b(?:${COLORS})\\b`, 'i')
+const COLOR_PLACE = new RegExp(`\\b(?:${COLORS}) (?:sea|river|nile|mountains?|hills|ridge|coast|bay|lake|desert|county)\\b`, 'gi')
+const PLACES = /(?<=\s)(?!Orbit\b|Earth\b|NOAA\b)[A-Z][a-z]{2,}/g
 const READS_MAP = /\bwhat colou?r\b|\bhow (?!do|does|did|can|come|many)\w+ (?:is|are)\b|\b(?:map|globe|here|now|today|currently|what about)\b/i
 const ASKS_COLORS = /\bcolou?rs\b|\blegend\b/i
 const SAYS_BLIND = /\b(?:can.?t|cannot) (?:\w+ )?(?:see|tell)\b/i
+const IS_LEGEND = new RegExp(`\\b(?:${COLORS}) (?:means?|shows?|stands?|represents?|indicates?|marks?)\\b|\\b(?:look|find|match|check|compare)\\b`, 'i')
+const POINTS = /\bi (?:can )?see\b|\b(?:it|that|there|here)(?:.s| is| appears| looks)\b/i
+// What to do in danger, in more ways than ADVISES: here a match only keeps
+// the model's words, so a loose one does no harm.
+const KEEPS_SAFE =
+  /\b(?:take|seek|find|get to) (?:cover|shelter|safety)\b|\b(?:higher|high|safe) (?:ground|place)\b|\b(?:get|stay|go|move|leave|head) (?:\w+ )?(?:now|out|away|inside|indoors|immediately|right away)\b|\bevacuat|\b(?:get|call for) help\b|\bofficials\b/i
 export const CANT_SEE = "I can't see the globe from here. Find the place you mean, and check its color against the legend if there is one."
-const madeUpColor = (q: string, answer: string): boolean =>
-  AT_PLACE.test(q) && READS_MAP.test(q) && !COLOR.test(q) && !ASKS_COLORS.test(q) && COLOR.test(answer.toLowerCase()) && !SAYS_BLIND.test(answer)
+const madeUpColor = (q: string, answer: string): boolean => {
+  const places = q.match(PLACES) ?? []
+  if (places.length === 0 && !/\bhere\b/i.test(q)) return false
+  if (!READS_MAP.test(q) || COLOR.test(q.replace(COLOR_PLACE, ' ')) || ASKS_COLORS.test(q) || SAYS_BLIND.test(answer)) return false
+  return answer
+    .split(/(?<=[.!?;])\s+/)
+    .some(part => COLOR.test(part.replace(COLOR_PLACE, ' ')) && !IS_LEGEND.test(part) && (POINTS.test(part) || places.some(place => part.includes(place))))
+}
 const MISSED = "I couldn't do that just now. Try asking another way."
 
 export type OrbitAct =
@@ -413,7 +428,7 @@ export function checkReply(text: string | null, ask: OrbitQuestion, found: Found
   if (!act && CLAIMS.test(answer) && (wantsToSee(q) || (raw.act !== 'none' && raw.act !== undefined))) missed()
 
   // Never in place of advice to somebody who may be in danger.
-  if (ask.dataset && !act && raw.topic === 'globe' && !inDanger(q) && !ADVISES.test(answer) && madeUpColor(q, answer)) {
+  if (ask.dataset && !act && raw.topic === 'globe' && !inDanger(q) && !ADVISES.test(answer) && !KEEPS_SAFE.test(answer) && madeUpColor(q, answer)) {
     answer = CANT_SEE
     if (!grave) mood = 'unsure'
   }
