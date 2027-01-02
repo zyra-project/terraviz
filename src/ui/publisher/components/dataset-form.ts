@@ -143,6 +143,11 @@ interface FormState {
    *  the manual input is the create-mode + external fallback. */
   thumbnailRef: string
   legendRef: string
+  /** What the legend picture says, and the picture and words as saved:
+   *  a changed picture asks for the words to be checked. */
+  legendDescription: string
+  savedLegendDescription: string
+  savedLegendRef: string
   /**
    * Whether this dataset's video encodes *data* rather than a picture —
    * luma is the normalised value, and `colorScale` says how to read it
@@ -388,7 +393,7 @@ function sectionForField(field: string): string | null {
   if (isVolumeField(field)) return VOLUME_SECTION_ID
   if (field === 'abstract') return 'ds-section-abstract'
   if (field === 'data_notice_id') return 'ds-section-licensing'
-  if (field === 'thumbnail_ref' || field === 'legend_ref'
+  if (field === 'thumbnail_ref' || field === 'legend_ref' || field === 'legend_description'
       || field === 'render_encoding' || field === 'color_scale') {
     return 'ds-section-media'
   }
@@ -786,6 +791,8 @@ function textareaField(opts: {
   value: string
   placeholder?: string
   rows?: number
+  maxLength?: number
+  helpKey?: MessageKey
   error: PublisherValidationError | null
   onChange: (v: string) => void
 }): HTMLElement {
@@ -803,14 +810,22 @@ function textareaField(opts: {
   textarea.className = 'publisher-form-textarea'
   textarea.rows = opts.rows ?? 4
   if (opts.placeholder) textarea.placeholder = opts.placeholder
+  if (opts.maxLength) textarea.maxLength = opts.maxLength
   textarea.value = opts.value
-  if (opts.error) {
-    textarea.setAttribute('aria-invalid', 'true')
-    textarea.setAttribute('aria-describedby', `${opts.id}-err`)
-  }
+  const describedBy = [opts.helpKey ? `${opts.id}-help` : '', opts.error ? `${opts.id}-err` : ''].filter(Boolean)
+  if (opts.error) textarea.setAttribute('aria-invalid', 'true')
+  if (describedBy.length) textarea.setAttribute('aria-describedby', describedBy.join(' '))
   textarea.addEventListener('input', () => opts.onChange(textarea.value))
   textarea.addEventListener('change', () => opts.onChange(textarea.value))
   wrap.appendChild(textarea)
+
+  if (opts.helpKey) {
+    const help = document.createElement('p')
+    help.id = `${opts.id}-help`
+    help.className = 'publisher-form-help'
+    help.textContent = t(opts.helpKey)
+    wrap.appendChild(help)
+  }
 
   if (opts.error) {
     const err = document.createElement('p')
@@ -2200,6 +2215,9 @@ function dataEncodingUnsaved(state: FormState): boolean {
   return state.dataEncoded && state.colorScale.trim() !== state.savedColorScale.trim()
 }
 
+/** The server's limit (`LEGEND_DESCRIPTION_MAX` in `validators.ts`). */
+const LEGEND_DESCRIPTION_MAX = 700
+
 /**
  * Media card — the thumbnail + legend auxiliary images. Both feed
  * the public catalog: `thumbnail_ref` is the browse-card image,
@@ -2239,12 +2257,28 @@ function mediaCard(
     }),
   )
 
+  // A new picture keeps the words that are there, for the publisher to
+  // check; the server drops them only when a save leaves them out.
+  const legendCheck = document.createElement('p')
+  legendCheck.className = 'publisher-form-help'
+  legendCheck.id = 'dataset-legend-description-check'
+  legendCheck.setAttribute('role', 'status')
+  const showLegendCheck = (): void => {
+    const changed = state.legendRef.trim() !== state.savedLegendRef.trim() && !!state.savedLegendDescription.trim()
+      && state.legendDescription.trim() === state.savedLegendDescription.trim()
+    const text = changed ? t('publisher.datasetForm.legendDescription.check') : ''
+    // Found again by id: an upload can finish after a re-render.
+    const live = content.querySelector<HTMLElement>(`#${legendCheck.id}`) ?? legendCheck
+    if (live.textContent !== text) live.textContent = text
+  }
+
   card.appendChild(
     auxAssetField(content, state, ctx, {
       kind: 'legend',
       refValue: state.legendRef,
       setRef: v => {
         state.legendRef = v
+        showLegendCheck()
       },
       uploaderLabelKey: 'publisher.datasetForm.field.legend',
       manualLabelKey: 'publisher.datasetForm.field.legendManual',
@@ -2256,6 +2290,24 @@ function mediaCard(
       currentImageUrl: state.currentLegendUrl,
     }),
   )
+
+  card.appendChild(
+    textareaField({
+      id: 'dataset-legend-description',
+      labelKey: 'publisher.datasetForm.field.legendDescription',
+      value: state.legendDescription,
+      rows: 4,
+      maxLength: LEGEND_DESCRIPTION_MAX,
+      helpKey: 'publisher.datasetForm.help.legendDescription',
+      error: findError(state.errors, 'legend_description'),
+      onChange: v => {
+        state.legendDescription = v
+        showLegendCheck()
+      },
+    }),
+  )
+  card.appendChild(legendCheck)
+  showLegendCheck()
 
   return card
 }
@@ -2828,6 +2880,9 @@ function renderForm(
     setIfPresent('data_ref', state.dataRef)
     setIfPresent('thumbnail_ref', state.thumbnailRef)
     setIfPresent('legend_ref', state.legendRef)
+    setIfPresent('legend_description', state.legendDescription)
+    // Emptied after it was saved: an omitted field would be kept.
+    if (!state.legendDescription.trim() && state.savedLegendDescription) body.legend_description = null
     // Sent as an explicit pair, and explicitly `null` when off, rather
     // than through `setIfPresent`. The server requires each of the two
     // whenever the other is set, so a PATCH that omitted them would
@@ -3102,6 +3157,9 @@ function initialState(
       dataRef: '',
       thumbnailRef: '',
       legendRef: '',
+      legendDescription: '',
+      savedLegendDescription: '',
+      savedLegendRef: '',
       dataEncoded: false,
       dataEncodedWasSet: false,
       savedColorScale: '',
@@ -3164,6 +3222,9 @@ function initialState(
     dataRef: row.data_ref ?? '',
     thumbnailRef: row.thumbnail_ref ?? '',
     legendRef: row.legend_ref ?? '',
+    legendDescription: row.legend_description ?? '',
+    savedLegendDescription: row.legend_description ?? '',
+    savedLegendRef: row.legend_ref ?? '',
     dataEncoded: row.render_encoding === RENDER_ENCODING_DATA_LUMA,
     dataEncodedWasSet: row.render_encoding === RENDER_ENCODING_DATA_LUMA,
     savedColorScale: row.color_scale ?? '',

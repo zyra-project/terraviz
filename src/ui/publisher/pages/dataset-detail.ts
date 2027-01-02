@@ -299,6 +299,7 @@ type DetailFieldKey =
   | 'publisher.datasetDetail.field.dataRef'
   | 'publisher.datasetDetail.field.thumbnailRef'
   | 'publisher.datasetDetail.field.legendRef'
+  | 'publisher.datasetDetail.field.legendDescription'
   | 'publisher.datasetDetail.field.captionRef'
   | 'publisher.datasetDetail.field.websiteLink'
   | 'publisher.datasetDetail.field.licenseSpdx'
@@ -601,6 +602,10 @@ function renderDetail(
         labelKey: 'publisher.datasetDetail.field.legendRef',
         value: d.legend_ref,
         mono: true,
+      },
+      {
+        labelKey: 'publisher.datasetDetail.field.legendDescription',
+        value: d.legend_description ?? null,
       },
       {
         labelKey: 'publisher.datasetDetail.field.captionRef',
