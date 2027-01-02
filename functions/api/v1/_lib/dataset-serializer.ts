@@ -56,6 +56,10 @@ export interface WireDataset {
   abstractTxt?: string
   thumbnailLink?: string
   legendLink?: string
+  /** What the legend picture says, written by a person: plain text, never
+   *  markup. Omitted when nobody has written one, and when the row has no
+   *  legend a reader could be shown. */
+  legendDescription?: string
   closedCaptionLink?: string
   /** Color-ramp image used by interactive probing, resolved from the
    * catalog's `color_table_ref`. Distinct from `legendLink` in ~2 of
@@ -605,6 +609,7 @@ export function serializeDataset(
     abstractTxt: nonNull(row.abstract),
     thumbnailLink: httpLink(resolveAsset(row.thumbnail_ref, resolveAssetRef)),
     legendLink: httpLink(resolveAsset(row.legend_ref, resolveAssetRef)),
+    legendDescription: httpLink(resolveAsset(row.legend_ref, resolveAssetRef)) ? nonBlank(row.legend_description ?? null) : undefined,
     closedCaptionLink: httpLink(resolveAsset(row.caption_ref, resolveAssetRef)),
     colorTableLink: httpLink(resolveAsset(row.color_table_ref, resolveAssetRef)),
     websiteLink: nonNull(row.website_link),

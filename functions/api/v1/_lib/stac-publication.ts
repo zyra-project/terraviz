@@ -92,7 +92,8 @@ export async function readStacPublication(env: CatalogEnv, options: { operatorRe
     const representative = historical.at(-1)
     if (representative) {
       const descriptive = ['title', 'abstract', 'organization', 'license_spdx', 'license_url', 'license_statement',
-        'rights_holder', 'attribution_text', 'doi', 'citation_text', 'website_link'] as const
+        'rights_holder', 'attribution_text', 'doi', 'citation_text', 'website_link',
+        ...(dataset.row.legend_ref === representative.row.legend_ref ? ['legend_description'] as const : [])] as const
       collectionModels.set(dataset.row.id, { ...representative, decorations: dataset.decorations,
         row: { ...representative.row, ...Object.fromEntries(descriptive.map(key => [key, dataset.row[key]])) } })
     }

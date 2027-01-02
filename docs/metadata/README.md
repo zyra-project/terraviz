@@ -598,7 +598,7 @@ verify the public link. Candidate status is not STAC validation or legal curatio
 | Native manifest route | `manifest` | `application/json`, role `metadata` |
 | Flat thumbnail | `thumbnail` | Image media type, role `thumbnail` |
 | Sphere thumbnail | `overview` | Image media type, roles `overview`, `visual` |
-| Legend | `legend` | Image media type, roles `metadata`, `visual` |
+| Legend | `legend` | Image media type, roles `metadata`, `visual`; `description` from `legend_description`, when there is one |
 | Caption resource | `captions` | Actual caption media type, role `metadata` |
 | Color table | `color-table` | Actual image or JSON type, roles `metadata`, `visual` |
 | Frame enumeration | `frame-index` | `application/json`, role `metadata` |

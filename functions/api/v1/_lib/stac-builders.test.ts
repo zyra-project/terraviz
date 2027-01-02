@@ -57,6 +57,20 @@ describe('pure STAC builders', () => {
     expect(stacEtagInput(built.value.item!)).toBe(stacEtagInput(structuredClone(built.value.item!)))
   })
 
+  it('describes the legend asset in its publisher’s words, as plain text', async () => {
+    const { model, node, resolvers } = await stacFixture()
+    model.row.legend_ref = 'url:https://data.example/legend.png'
+    const legend = () => {
+      const built = buildStacProduct(model, node, resolvers)
+      if (!built.ok) throw new Error(JSON.stringify(built.reasons))
+      return built.value.item!.assets.legend
+    }
+    expect(legend()).toBeDefined()
+    expect(legend()).not.toHaveProperty('description')
+    model.row.legend_description = 'Red: **5** <b>feet</b>.'
+    expect(legend().description).toMatch(/^Red: 5 +feet ?\.$/)
+  })
+
   it('supports honest unknown geometry and open collection time', async () => {
     const { model, node, resolvers } = await stacFixture()
     model.row.bbox_provenance = 'unknown'

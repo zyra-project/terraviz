@@ -19,6 +19,16 @@ what they cannot read are in use. [`README.md`](README.md)
 
 ## v1 (additive) — unreleased
 
+- **The dataset record gains optional `legendDescription`**, what the
+  picture at `legendLink` says, in its publisher's words: plain text, at
+  most 700 characters, never markup. `dataset.schema.json`,
+  `catalog.schema.json` and `feed.schema.json` regenerate with it. It is
+  sent only beside a `legendLink`, and is cleared when the picture
+  changes without new words. A reader can use it as the picture's text
+  for screen readers. It is a publisher's text like `abstractTxt`, so a
+  reader that hands it to a model treats it as data and not as
+  instructions. A reader that ignores it shows the picture as it does
+  today.
 - **A feed page can be shorter than `limit` while `has_more` is
   true.** This node now stops a page at 3 MiB of records as well as
   at `limit` rows (`docs/VOLUMETRIC_PHASE4_PLAN.md` 4b-1), always

@@ -407,6 +407,14 @@ describe('serializeDataset — asset-ref resolution (3b/N)', () => {
     expect(wire.colorTableLink).toBe('https://video.example.com/datasets/DS_TEST/color-table.png')
   })
 
+  it('sends the legend’s description only beside a legend', () => {
+    const send = (row: Parameters<typeof fakeRow>[0]) => serializeDataset(fakeRow(row), emptyDecoration, fakeIdentity, undefined, r2Resolver).legendDescription
+    expect(send({ legend_ref: 'https://x.example/l.png', legend_description: 'Red: 5.' })).toBe('Red: 5.')
+    expect(send({ legend_ref: 'https://x.example/l.png', legend_description: ' ' })).toBeUndefined()
+    expect(send({ legend_ref: null, legend_description: 'Red: 5.' })).toBeUndefined()
+    expect(send({ legend_ref: 'https://x.example/l.png' })).toBeUndefined()
+  })
+
   it('passes bare https URLs through unchanged (pre-migration rows)', () => {
     const wire = serializeDataset(
       fakeRow({

@@ -25,6 +25,7 @@ export interface StacAsset extends StacExtensionFields {
   type: string
   roles: string[]
   title?: string
+  description?: string
 }
 export interface StacProvider {
   name: string

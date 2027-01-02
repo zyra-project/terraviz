@@ -263,6 +263,7 @@ interface WireDataset {
   abstractTxt?: string
   thumbnailLink?: string
   legendLink?: string
+  legendDescription?: string
   closedCaptionLink?: string
   /** Colour-ramp image used by interactive probing — distinct from
    *  `legendLink` on the rows that carry both. The server has always
@@ -390,6 +391,7 @@ function wireToDataset(d: WireDataset): Dataset {
     abstractTxt: d.abstractTxt,
     thumbnailLink: d.thumbnailLink,
     legendLink: d.legendLink,
+    legendDescription: d.legendDescription,
     closedCaptionLink: d.closedCaptionLink,
     // The server has always emitted these two and the SPA has
     // always discarded them here — the loss started one level up,

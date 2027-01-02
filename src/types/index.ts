@@ -80,6 +80,8 @@ export interface Dataset {
   abstractTxt?: string
   thumbnailLink?: string
   legendLink?: string
+  /** What the legend picture says, written by its publisher: plain text. */
+  legendDescription?: string
   /** Color-ramp image used by interactive probing — distinct from
    * legendLink in ~2 of 14 rows where both are present (legendLink
    * is the UI-visible swatch, colorTableLink is the canonical
