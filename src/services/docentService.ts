@@ -285,8 +285,7 @@ function quotedLegend(words: string): string {
  */
 export function initLegendForDataset(dataset: Dataset, config: DocentConfig): void {
   clearLegendCache()
-  // A dataset with a color scale has its exact limits in the prompt already.
-  if (dataset.legendDescription && dataset.id && !dataset.colorScale) {
+  if (dataset.legendDescription && dataset.id) {
     legendCache.legendDescription = quotedLegend(dataset.legendDescription)
     legendCache.legendDescriptionForDatasetId = dataset.id
   }

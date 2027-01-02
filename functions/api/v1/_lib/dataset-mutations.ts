@@ -1162,7 +1162,7 @@ export async function updateDataset(
   // read: a legend upload may land in between.
   if (hasLegendDescription) {
     if (body.legend_description !== undefined) {
-      set('legend_description', body.legend_description)
+      set('legend_description', normalizeOptionalString(body.legend_description ?? undefined))
     } else if (body.legend_ref !== undefined) {
       sets.push("legend_description = CASE WHEN COALESCE(legend_ref, '') IN ('', ?) THEN legend_description END")
       binds.push(normalizeOptionalString(body.legend_ref ?? undefined) ?? '')

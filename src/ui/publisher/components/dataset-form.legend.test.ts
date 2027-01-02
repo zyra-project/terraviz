@@ -7,6 +7,19 @@ import { t } from '../../../i18n'
 import { until } from '../../../test-utils'
 import { primeFeatures } from '../test-helpers'
 
+type Uploader = typeof import('./asset-uploader')
+let uploaded: Parameters<Uploader['renderAssetUploader']>[0]['onUploaded']
+vi.mock('./asset-uploader', async importOriginal => {
+  const actual = await importOriginal<Uploader>()
+  return {
+    ...actual,
+    renderAssetUploader: (options: Parameters<Uploader['renderAssetUploader']>[0]) => {
+      if (options.kind === 'legend') uploaded = options.onUploaded
+      return actual.renderAssetUploader(options)
+    },
+  }
+})
+
 beforeEach(() => {
   primeFeatures()
   document.body.innerHTML = ''
@@ -70,4 +83,12 @@ it('sends the words, and clears them when the box is emptied', async () => {
 it('hides the box on a node whose database cannot store the words yet', async () => {
   const { box } = await mount({})
   expect(box()).toBeNull()
+})
+
+it('asks again when a first picture, just uploaded, is replaced by another', async () => {
+  const { note } = await mount({ legend_ref: null, legend_description: 'Red: 5.' })
+  uploaded({ mode: 'aux', kind: 'legend', ref: 'r2:x.png' })
+  expect(note()).toBe('')
+  uploaded({ mode: 'aux', kind: 'legend', ref: 'r2:y.png' })
+  expect(note()).toBe(t('publisher.datasetForm.legendDescription.check'))
 })

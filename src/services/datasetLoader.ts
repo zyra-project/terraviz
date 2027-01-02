@@ -952,7 +952,7 @@ export function openLegendModal(src: string, title: string, opener: HTMLElement,
     overlay.setAttribute('role', 'dialog')
     overlay.setAttribute('aria-modal', 'true')
     overlay.setAttribute('aria-label', 'Legend')
-    overlay.innerHTML = `<img class="legend-modal-img" alt="Legend"><p class="legend-modal-text" id="legend-modal-text" dir="auto"></p><button class="legend-modal-close" aria-label="Close legend">&times;</button>`
+    overlay.innerHTML = `<img class="legend-modal-img" alt="Legend"><p class="legend-modal-text" tabindex="0" dir="auto"></p><button class="legend-modal-close" aria-label="Close legend">&times;</button>`
     const closeModal = () => {
       overlay!.classList.add('hidden')
       const target = legendModalOpener
@@ -966,7 +966,8 @@ export function openLegendModal(src: string, title: string, opener: HTMLElement,
       closeModal()
     })
     overlay.addEventListener('click', closeModal)
-    // The words can be selected without closing the picture.
+    // The words can be selected without closing the picture, and take
+    // focus so that arrow keys can scroll to the end of long ones.
     overlay.querySelector('.legend-modal-text')!.addEventListener('click', e => e.stopPropagation())
     // Opening moves focus to the close button, so a key held on the
     // opener repeats onto it. A native button clicks on each repeated

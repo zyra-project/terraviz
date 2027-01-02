@@ -1884,6 +1884,8 @@ function auxAssetField(
     /** Resolved URL of the currently-saved image for this slot, shown
      *  as a preview above the uploader. Null → no preview. */
     currentImageUrl?: string | null
+    /** The row already holds this ref, before any save. */
+    onStored?: (ref: string) => void
   },
 ): HTMLElement {
   const wrap = document.createElement('div')
@@ -1945,6 +1947,7 @@ function auxAssetField(
           // The server already stamped the row's `*_ref`; mirror it
           // into form state + the manual input so a later Save
           // doesn't omit it and the publisher sees the new value.
+          opts.onStored?.(outcome.ref)
           opts.setRef(outcome.ref)
           const manual = content.querySelector<HTMLInputElement>(`#${opts.inputId}`)
           if (manual) manual.value = outcome.ref
@@ -2283,6 +2286,11 @@ function mediaCard(
       setRef: v => {
         state.legendRef = v
         showLegendCheck()
+      },
+      // The first picture uploaded is the one the words are for, so the
+      // next one asks for them to be checked.
+      onStored: ref => {
+        if (!state.savedLegendRef.trim()) state.savedLegendRef = ref
       },
       uploaderLabelKey: 'publisher.datasetForm.field.legend',
       manualLabelKey: 'publisher.datasetForm.field.legendManual',

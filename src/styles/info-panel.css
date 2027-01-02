@@ -418,6 +418,10 @@
     overflow-wrap: anywhere;
     cursor: text;
 }
+.legend-modal-text:focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: 4px;
+}
 .legend-modal-text[hidden] { display: none; }
 .legend-modal-close {
     /* Stays put when long words scroll the overlay. */
