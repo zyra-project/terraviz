@@ -16,6 +16,22 @@ referenced in [`README.md`](README.md).
 
 ---
 
+## Unreleased - Orbit can say what a dataset's colors mean
+
+For places that ask this node's Orbit (`POST /api/v1/orbit/ask`):
+
+- Orbit answers from a written description of the legend, for 84 of the
+  legends this project's node shows, or from the dataset's own
+  `color_scale`. For any other legend it says it can't tell, and points
+  to the picture.
+- A place can send `time`, the moment its dataset is showing.
+- It no longer claims to see colors on a globe it can't see, and no
+  longer turns away "What does this dataset show?".
+- **To do for a node with its own legends:** add a text to
+  `functions/api/v1/_lib/legend-texts.ts`. No migration.
+
+---
+
 ## Unreleased - Orbit's chat: a daily cap for each address
 
 One address can now spend at most 5,000 estimated neurons a day on

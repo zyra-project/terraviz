@@ -12,10 +12,12 @@
  * browser cannot read an answer to one: a key in a page is a key anyone
  * can copy.
  *
- * Body: `{ question, dataset?, offered?, history?, can?, visitor? }`.
+ * Body: `{ question, dataset?, time?, offered?, history?, can?, visitor? }`.
  *   - `question`: at most 300 characters.
  *   - `dataset`: the id on the globe now. `offered`: the id in the last
  *     `offer`, so "yes" can load it.
+ *   - `time`: the moment that dataset is showing, in UTC, as `2005-08-28`
+ *     or `2005-08-28T12:00:00Z`. Ignored without a `dataset`.
  *   - `history`: up to two earlier `{ question, answer }`, oldest first.
  *   - `can`: what this globe can do, from `offer load face north south
  *     earth spin still play pause`. Left out, `offer` and `load`. An act
@@ -64,6 +66,7 @@ import { extractModelText } from '../../_lib/workers-ai-text'
 import { isWorkersAiQuotaError } from '../../_lib/workers-ai-error'
 import { exhibitList } from '../_lib/exhibit-reads'
 import { serializeDataNotice } from '../_lib/dataset-serializer'
+import { legendOf } from '../_lib/legend-texts'
 import { searchDatasets } from '../_lib/search-datasets'
 import {
   holdBudget,
@@ -313,8 +316,10 @@ export const onRequestPost: PagesFunction<CatalogEnv> = async context => {
                     startTime: on.row.start_time,
                     endTime: on.row.end_time,
                     notice: serializeDataNotice(on.row)?.text ?? null,
+                    legend: legendOf(on.row),
                   }
                 : null,
+              time: ask.time,
               found: choices,
               can: ask.can,
             }),
