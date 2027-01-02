@@ -17,7 +17,7 @@
 import { buildColorScaleLut, lumaToValue, parseColorScale, readCode } from '../../../../src/types/color-scale'
 import { toDisplayUnits } from '../../../../src/types/unit-scale'
 import type { DatasetRow } from './catalog-store'
-import { exhibitPlainText } from './exhibit-text'
+import { exhibitVerbatim } from './exhibit-text'
 
 export const LEGEND_TEXT_MAX = 700
 
@@ -161,6 +161,7 @@ export function legendOf(row: Pick<DatasetRow, 'legend_ref' | 'legend_descriptio
   // The numbers first: they are what draws the colors on the globe.
   const text = describeColorScale(row.color_scale)
   if (text) return { kind: 'text', text }
-  const written = exhibitPlainText(row.legend_description ?? '', { markdown: true }).trim()
+  // Not read as markup: "> 50" and "- 5 to 0" would lose their signs.
+  const written = exhibitVerbatim(row.legend_description ?? '').replace(/\s+/g, ' ').trim()
   return written ? { kind: 'written', text: written } : { kind: row.legend_ref || parseColorScale(row.color_scale) ? 'unread' : 'none' }
 }

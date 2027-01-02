@@ -63,7 +63,9 @@ export function historyModels(publication: StacHistoryPublication, parent: Datas
       retracted_at: parent.retracted_at, transcoding: 0, organization: parent.organization,
       license_spdx: parent.license_spdx, license_url: parent.license_url, license_statement: parent.license_statement,
       rights_holder: parent.rights_holder, attribution_text: parent.attribution_text,
-      doi: parent.doi, citation_text: parent.citation_text },
+      doi: parent.doi, citation_text: parent.citation_text,
+      // Words about the same picture can be corrected; another picture's can't be borrowed.
+      legend_description: parent.legend_ref === model.row.legend_ref ? parent.legend_description : model.row.legend_description },
     publicationKind: publication.kind === 'frame' ? 'sequence' : 'workflow',
     itemIdentity: { kind: publication.kind, persisted_id: item.id },
   }))

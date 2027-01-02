@@ -710,11 +710,13 @@ describe('asset source provenance invalidation', () => {
     expect(db.read()).toMatchObject(annotations)
   })
 
-  it('drops the legend’s description for a new picture, and keeps it for the same bytes', async () => {
+  it('drops the legend’s description for another picture, and keeps it for the first one or the same file', async () => {
     const words = (db: ReturnType<typeof setup>) => (db.read() as { legend_description: string | null }).legend_description
-    for (const [stored, left] of [[HAPPY_DIGEST, 'Red: 5.'], [`sha256:${'b'.repeat(64)}`, null], [null, null]] as const) {
+    // The third: this file, then another by PATCH with words of its own,
+    // then this file again. The stored digest still matches it.
+    for (const [ref, digest, left] of [['', null, 'Red: 5.'], ['r2:new-source', HAPPY_DIGEST, 'Red: 5.'], ['https://x.example/b.png', HAPPY_DIGEST, null], ['r2:old', null, null]] as const) {
       const db = setup()
-      db.sqlite.prepare("UPDATE datasets SET legend_description = 'Red: 5.', auxiliary_digests = ? WHERE id = ?").run(stored ? JSON.stringify({ legend: stored }) : null, id)
+      db.sqlite.prepare("UPDATE datasets SET legend_description = 'Red: 5.', legend_ref = ?, auxiliary_digests = ? WHERE id = ?").run(ref || null, digest ? JSON.stringify({ legend: digest }) : null, id)
       await insertAssetUpload(db.d1, { ...db.upload, kind: 'legend' } as Parameters<typeof insertAssetUpload>[1])
       await applyAssetAndMarkCompleted(db.d1, id, { ...db.upload, kind: 'legend' }, HAPPY_DIGEST, now, undefined, true)
       expect(words(db)).toBe(left)

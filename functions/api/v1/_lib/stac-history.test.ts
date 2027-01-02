@@ -219,6 +219,23 @@ describe('immutable STAC history', () => {
     } finally { sqlite.close() }
   })
 
+  it('shows a corrected legend description on saved Items, for the same legend only', async () => {
+    const { sqlite, ids, env } = sequenceFixture()
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { headers: { 'content-type': 'image/png' } })))
+    try {
+      sqlite.exec("UPDATE datasets SET legend_ref='https://data.example/legend.png'")
+      await publishDataset(env, ids[0], { actor: null })
+      const said = async (set: string) => {
+        sqlite.exec(`UPDATE datasets SET ${set}`)
+        return [...new Set((await readStacPublication(env)).products.map(product => product.item!.assets.legend?.description))]
+      }
+      expect(await said("legend_description='Red: 5.'")).toEqual(['Red: 5.'])
+      expect(await said("legend_description='Red: 6.'")).toEqual(['Red: 6.'])
+      // The saved Items keep the legend they were saved with.
+      expect(await said("legend_ref='https://data.example/other.png', legend_description='Blue: 1.'")).toEqual([undefined])
+    } finally { sqlite.close() }
+  })
+
   it('skips a snapshot if parent metadata changes while frame assets are read', async () => {
     const { sqlite, ids, env } = sequenceFixture()
     vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { headers: { 'content-type': 'image/png' } })))

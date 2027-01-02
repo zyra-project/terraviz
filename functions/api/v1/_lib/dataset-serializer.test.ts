@@ -411,6 +411,9 @@ describe('serializeDataset — asset-ref resolution (3b/N)', () => {
     const send = (row: Parameters<typeof fakeRow>[0]) => serializeDataset(fakeRow(row), emptyDecoration, fakeIdentity, undefined, r2Resolver).legendDescription
     expect(send({ legend_ref: 'https://x.example/l.png', legend_description: 'Red: 5.' })).toBe('Red: 5.')
     expect(send({ legend_ref: 'https://x.example/l.png', legend_description: ' ' })).toBeUndefined()
+    // Old Second Life scripts read the start of the record by bytes.
+    const keys = Object.keys(serializeDataset(fakeRow({}), emptyDecoration, fakeIdentity, undefined, r2Resolver))
+    expect(keys.indexOf('legendDescription')).toBeGreaterThan(keys.indexOf('createdAt'))
     expect(send({ legend_ref: null, legend_description: 'Red: 5.' })).toBeUndefined()
     expect(send({ legend_ref: 'https://x.example/l.png' })).toBeUndefined()
   })

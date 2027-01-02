@@ -657,7 +657,7 @@ export const onRequestPost: PagesFunction<CatalogEnv, keyof RouteParams> = async
           },
         }
       : undefined,
-    Boolean(dataset.legend_description),
+    'legend_description' in dataset,
   )
   if (!applied.applied) {
     // Another call settled the upload while this one verified it: it

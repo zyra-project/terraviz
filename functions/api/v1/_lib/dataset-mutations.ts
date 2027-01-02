@@ -971,6 +971,14 @@ export async function updateDataset(
   }
   // Whether the database has run 0063, read off the row (`SELECT *`).
   const volumeColumns = hasVolumeColumns(currentMetadata)
+  const hasLegendDescription = 'legend_description' in currentMetadata
+  if (!hasLegendDescription && body.legend_description?.trim()) {
+    return {
+      ok: false,
+      status: 400,
+      errors: [{ field: 'legend_description', code: 'unavailable', message: 'This node cannot store a legend description until migration 0066 is applied.' }],
+    }
+  }
   // A pending stamp does not identify which source a PATCH describes: failure
   // may restore/retain the old asset. Refuse assertions (even same-value
   // reaffirmations or evidence-only edits) until it settles. Clearing remains
@@ -1149,18 +1157,16 @@ export async function updateDataset(
   if (body.thumbnail_ref !== undefined) set('thumbnail_ref', body.thumbnail_ref)
   if (body.legend_ref !== undefined) set('legend_ref', body.legend_ref)
   // The description goes with the picture it was written for, so a new
-  // picture without one clears it (0066).
-  if (body.legend_description !== undefined) {
-    const description = normalizeOptionalString(body.legend_description ?? undefined)
-    // A clear names the column only when there is something to clear, so
-    // it works on a database without the migration.
-    if (description || currentMetadata.legend_description) set('legend_description', description)
-  } else if (
-    currentMetadata.legend_description &&
-    body.legend_ref !== undefined &&
-    (body.legend_ref || null) !== (currentMetadata.legend_ref || null)
-  ) {
-    set('legend_description', null)
+  // picture without one clears it (0066). Words sent ahead of the first
+  // picture stay. Judged on the row as it is when written, not as it was
+  // read: a legend upload may land in between.
+  if (hasLegendDescription) {
+    if (body.legend_description !== undefined) {
+      set('legend_description', body.legend_description)
+    } else if (body.legend_ref !== undefined) {
+      sets.push("legend_description = CASE WHEN COALESCE(legend_ref, '') IN ('', ?) THEN legend_description END")
+      binds.push(normalizeOptionalString(body.legend_ref ?? undefined) ?? '')
+    }
   }
   if (body.caption_ref !== undefined) set('caption_ref', body.caption_ref)
   if (body.color_table_ref !== undefined) set('color_table_ref', body.color_table_ref)

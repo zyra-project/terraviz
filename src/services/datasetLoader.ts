@@ -952,7 +952,7 @@ export function openLegendModal(src: string, title: string, opener: HTMLElement,
     overlay.setAttribute('role', 'dialog')
     overlay.setAttribute('aria-modal', 'true')
     overlay.setAttribute('aria-label', 'Legend')
-    overlay.innerHTML = `<img class="legend-modal-img" alt="Legend"><button class="legend-modal-close" aria-label="Close legend">&times;</button>`
+    overlay.innerHTML = `<img class="legend-modal-img" alt="Legend"><p class="legend-modal-text" id="legend-modal-text" dir="auto"></p><button class="legend-modal-close" aria-label="Close legend">&times;</button>`
     const closeModal = () => {
       overlay!.classList.add('hidden')
       const target = legendModalOpener
@@ -966,6 +966,8 @@ export function openLegendModal(src: string, title: string, opener: HTMLElement,
       closeModal()
     })
     overlay.addEventListener('click', closeModal)
+    // The words can be selected without closing the picture.
+    overlay.querySelector('.legend-modal-text')!.addEventListener('click', e => e.stopPropagation())
     // Opening moves focus to the close button, so a key held on the
     // opener repeats onto it. A native button clicks on each repeated
     // Enter, and each click closes the modal and returns focus to the
@@ -986,8 +988,12 @@ export function openLegendModal(src: string, title: string, opener: HTMLElement,
   legendModalOpener = opener
   const img = overlay.querySelector('img')!
   img.src = src
-  // The publisher's words, where there are some, say what the picture does.
-  img.alt = description ? `${title} legend. ${description}` : `${title} legend`
+  img.alt = `${title} legend`
+  // The publisher's words, where there are some, under the picture:
+  // everyone can read them there, and a screen reader a line at a time.
+  const words = overlay.querySelector<HTMLElement>('.legend-modal-text')!
+  words.textContent = description ?? ''
+  words.hidden = !description
   overlay.setAttribute('aria-label', `${title} legend`)
   overlay.classList.remove('hidden')
   // Move focus into the modal

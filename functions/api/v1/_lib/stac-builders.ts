@@ -4,8 +4,7 @@
 import { parseColorScale } from '../../../../src/types/color-scale'
 import { evaluateMetadataReadiness, evaluateTemporal, isSafeLicenseUrl } from './metadata-readiness'
 import type { StacDatasetReadModel, StacNodeContext } from './stac-read-model'
-import { LEGEND_DESCRIPTION_MAX } from './validators'
-import { applyStacPolicy, approvedStacSelection, stacPlainText, stacVocabularyReferences, type StacSchemaValidator } from './stac-policy'
+import { applyStacPolicy, approvedStacSelection, stacLiteralText, stacPlainText, stacVocabularyReferences, type StacSchemaValidator } from './stac-policy'
 import { STAC_VERSION, type StacAsset, type StacCatalog, type StacCollection, type StacDocument, type StacItem, type StacLink, type StacProvider, type StacSpatial, type StacTemporal } from './stac-types'
 
 export const TERRAVIZ_SCHEMA = 'https://terraviz.zyra-project.org/schema/stac/terraviz/v1.0.0/schema.json'
@@ -224,7 +223,7 @@ export function buildStacProduct(model: StacDatasetReadModel, node: StacNodeCont
         : ['image/png', 'image/jpeg', 'image/webp', 'image/svg+xml'].includes(resolved.type))
     if (resolved && validType) {
       assets[key] = assetFrom(resolved, [...roles])
-      const words = key === 'legend' && row.legend_description ? stacPlainText(row.legend_description, LEGEND_DESCRIPTION_MAX) : ''
+      const words = key === 'legend' ? stacLiteralText(row.legend_description ?? '') : ''
       if (words) assets[key].description = words
     }
     else reasons.push(`${key}_asset_unresolved`)

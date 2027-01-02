@@ -7,12 +7,14 @@
 -- can use it: the chat model read 4 of 10 such pictures wrong
 -- (docs/ORBIT_EVERYWHERE_PLAN.md, "What the colors mean").
 --
---   legend_description  TEXT: written by a person who looked at the
---                             picture, at most 700 characters. NULL when
---                             nobody has. Cleared when `legend_ref` or
---                             its bytes change without a new description,
---                             so it never describes another picture (the
---                             rule `image_alt` follows, 0033).
+--   legend_description  TEXT: the publisher's words, at most 700
+--                             characters, NULL when there are none.
+--                             Cleared when `legend_ref` changes without
+--                             new words, by an edit or an upload (the
+--                             rule `image_alt` follows, 0033). A row's
+--                             first picture keeps them. A picture that
+--                             changes behind the same outside address
+--                             is not noticed.
 --
 -- It travels to other nodes as the optional `legendDescription`, and is
 -- the `description` of the STAC `legend` asset. Additive only: nullable,

@@ -44,7 +44,9 @@ async function mount(row: Record<string, unknown>) {
 it('shows the saved words, with help a screen reader is pointed to', async () => {
   const { root, box } = await mount({ legend_description: 'Red: 5.' })
   expect(box().value).toBe('Red: 5.')
-  expect(root.querySelector(`#${box().getAttribute('aria-describedby')}`)!.textContent).toBe(t('publisher.datasetForm.help.legendDescription'))
+  const [help, note] = box().getAttribute('aria-describedby')!.split(' ')
+  expect(root.querySelector(`#${help}`)!.textContent).toBe(t('publisher.datasetForm.help.legendDescription'))
+  expect(note).toBe('dataset-legend-description-check')
 })
 
 it('asks for the words to be checked when the picture changes, until they change too', async () => {
@@ -63,4 +65,9 @@ it('sends the words, and clears them when the box is emptied', async () => {
   const second = await mount({ legend_description: 'Red: 5.' })
   second.type('#dataset-legend-description', '')
   expect((await second.save()).legend_description).toBeNull()
+})
+
+it('hides the box on a node whose database cannot store the words yet', async () => {
+  const { box } = await mount({})
+  expect(box()).toBeNull()
 })

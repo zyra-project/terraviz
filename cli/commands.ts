@@ -700,7 +700,9 @@ Commands:
                                       flip it to published
   update <id> <metadata.json>         Patch dataset metadata. In a metadata
                                       file, "data_notice_id": "none" marks
-                                      the dataset No notice
+                                      the dataset No notice. A new legend_ref
+                                      clears legend_description unless you
+                                      send that too, as does a new legend upload
   retract <id>                        Retract a dataset
   preview <id> [--ttl=<seconds>]      Mint a short-lived preview URL
 

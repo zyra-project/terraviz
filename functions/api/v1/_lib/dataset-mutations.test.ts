@@ -142,6 +142,10 @@ describe('metadata provenance persistence and PATCH merge', () => {
     expect(await after({ legend_ref: 'https://x.example/b.png' })).toBeNull()
     expect(await after({ legend_ref: 'https://x.example/c.png', legend_description: 'Blue: 6.' })).toBe('Blue: 6.')
     expect(await after({ legend_description: null })).toBeNull()
+    // Words sent ahead of the first picture are for it.
+    expect(await after({ legend_ref: '', legend_description: 'Green: 7.' })).toBe('Green: 7.')
+    expect(await after({ legend_ref: 'https://x.example/d.png' })).toBe('Green: 7.')
+    expect(await after({ legend_ref: '' })).toBeNull()
     expect(await updateDataset(env, PUBLISHER, id, { legend_description: 'x'.repeat(701) })).toMatchObject({ ok: false, status: 400 })
   })
 

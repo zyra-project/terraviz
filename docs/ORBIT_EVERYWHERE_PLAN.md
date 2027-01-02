@@ -198,7 +198,7 @@ picture, and Orbit reads it when the dataset has no usable numbers. It
 travels to other nodes as the optional wire field `legendDescription`, is
 the picture's text for screen readers, and is the `description` of the
 STAC record's `legend` asset. This site's own chat uses it too, in place
-of a reading by the model. It is a person's work: no model writes it. A
+of a reading by the model. No model here writes it: it is the publisher's to supply. A
 new picture without new words clears it. A list of descriptions in this
 code was tried first and dropped: nodes hold different datasets, so a
 list by id serves only one of them.
