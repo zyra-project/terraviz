@@ -28,10 +28,14 @@ describe('screenshot scene manifest', () => {
   // Raised to 51 for the dataset form's 3D volume step (Phase 4b-3): a
   // step behind a nav click no other scene takes, whose plan and checks
   // are what a publisher reads before a volume goes live.
+  // Raised to 52 for Node profile's "Places that can use Orbit" card:
+  // it sits far below what the page's own scene captures, and its words
+  // are what an admin reads before letting another site spend the
+  // node's AI allowance.
   // Raise it again deliberately, not to make room by default.
   it('covers the high-traffic surface within the scene budget', () => {
     expect(scenes.length).toBeGreaterThanOrEqual(15)
-    expect(scenes.length).toBeLessThanOrEqual(51)
+    expect(scenes.length).toBeLessThanOrEqual(52)
   })
 
   it('every scene has a unique name', () => {

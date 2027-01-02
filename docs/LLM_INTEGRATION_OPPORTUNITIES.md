@@ -171,6 +171,11 @@ gives Orbit a body in the world, which flies to whoever holds the
 controls and needs no model at all. This entry would be its voice, and
 "Ask Orbit" could then be a touch on Orbit itself rather than a menu
 entry. The body does not depend on this entry.
+**Status:** the endpoint this entry asked for is
+`functions/api/v1/orbit/ask.ts`, designed in
+[`ORBIT_EVERYWHERE_PLAN.md`](ORBIT_EVERYWHERE_PLAN.md) so that Second
+Life is one place among several. It covers the contract, the gate, the
+credentials and the cap above. The in-world script is not built.
 
 ## Sequencing lean
 

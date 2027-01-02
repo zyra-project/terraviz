@@ -271,6 +271,9 @@ function seed(opts: SeedOptions): void {
       -- notice names who wrote it): with foreign keys on, either other
       -- order fails once the node has a notice.
       DELETE FROM data_notices;
+      -- These name who wrote them too.
+      DELETE FROM orbit_usage;
+      DELETE FROM orbit_places;
       DELETE FROM publishers;
       DELETE FROM node_identity;
       DELETE FROM audit_events;

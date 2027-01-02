@@ -1008,6 +1008,19 @@ export const scenes: Scene[] = [
     },
   },
   {
+    name: 'publish-node-profile-orbit-places',
+    description:
+      'Publisher portal — Node profile, the "Places that can use Orbit" card: a place with a key, a website that is off, today\'s use, and the form that adds one',
+    fixtures: publisherFixtures({ admin: true }),
+    crop: '.publisher-orbit-places',
+    async setup(page) {
+      await openPublish(page, '/publish/node-profile')
+      const card = page.locator('.publisher-orbit-places')
+      await card.locator('.publisher-orbit-places-item').nth(1).waitFor()
+      await card.scrollIntoViewIfNeeded()
+    },
+  },
+  {
     name: 'publish-node-profile-notices',
     description:
       'Publisher portal — Node profile, the Data notices card: what undecided datasets show, the library entry with its usage, and the editor open with its counters, icons and live preview',

@@ -1785,7 +1785,10 @@ Written down so these don't get re-proposed in six months.
   Integrations. It is entry 10 in
   [`LLM_INTEGRATION_OPPORTUNITIES.md`](LLM_INTEGRATION_OPPORTUNITIES.md),
   and comes after Phase 2, whose touch, presenter and hold rules it
-  uses.
+  uses. That endpoint now exists for any place an admin lists, a script
+  with a key among them
+  ([`ORBIT_EVERYWHERE_PLAN.md`](ORBIT_EVERYWHERE_PLAN.md)); the in-world
+  script does not.
 - **Patching around #5189 inside TerraViz.** Nothing here reproduced
   it, and there is nothing in TerraViz to change if it does fire — it
   is a crash in the viewer's own embedded browser.
