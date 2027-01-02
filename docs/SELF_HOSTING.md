@@ -2303,16 +2303,20 @@ it is applied. Preview deployments without a catalog database always
 behave as **Any site can embed**.
 
 **Places that can use Orbit** is the card below it, for admins only. It
-lets another website, server or in-world script put questions to your
-node's Orbit, and it starts empty: nobody outside your site can until
-you add them. Every answer spends your Workers AI allowance, so each
-place has a daily limit in neurons, Cloudflare's billing unit (a
-question is about 45, and the free plan gives the whole account 10,000
-a day). A question is refused once less than 300 is left (it is set
-aside until the answer's real cost is known. Keep the limits together well under what you can spare from your
-own visitors. A key is shown once; if it leaks, **New key** stops the
-old one at once. The list is stored by migration 0064 and the card stays
-hidden until it is applied. What a place sends and gets back is in
+lets another website, server or in-world script ask your node's Orbit
+questions. The list starts empty, so nobody outside your site can ask
+until you add them.
+
+Every answer spends your Workers AI allowance. So each place has a daily
+limit, counted in neurons, Cloudflare's billing unit. A question costs
+about 45. The free plan gives the whole account 10,000 a day. Keep the
+limits together well under what your own visitors can spare. Orbit sets
+300 aside for each answer until its real cost is known. So it refuses a
+question once less than 300 is left.
+
+A key is shown once. If it leaks, **New key** stops the old one at once.
+Migration 0064 stores the list, and the card stays hidden until you
+apply it. What a place sends and gets back is in
 [`ORBIT_EVERYWHERE_PLAN.md`](ORBIT_EVERYWHERE_PLAN.md).
 
 ---
