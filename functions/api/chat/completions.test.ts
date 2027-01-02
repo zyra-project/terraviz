@@ -16,7 +16,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { defaultFeatures } from '../../../src/types/node-features'
 import { NODE_FEATURES_CACHE_KEY } from '../v1/_lib/node-settings-store'
-import { makeKV } from '../v1/_lib/test-helpers'
+import { asD1, makeKV, seedFixtures } from '../v1/_lib/test-helpers'
 import {
   EMPTY_STREAM_PROBE_TIMEOUT_MS,
   MAX_IMAGES,
@@ -725,6 +725,20 @@ describe('POST /api/chat/completions — bounds on an unauthenticated route', ()
 
     for (let i = 0; i < RATE_LIMIT; i++) expect((await send(`2001:db8:1:2::${(i + 1).toString(16)}`)).status).toBe(200)
     expect((await send('2001:db8:1:2:ffff::1')).status).toBe(429)
+  })
+
+  it('stops one address at its daily cap, as a spent quota, before the model', async () => {
+    const run = vi.fn(ok())
+    const env = { CATALOG_DB: asD1(seedFixtures({ count: 0 })), ORBIT_ADDRESS_DAILY_NEURONS: '100' }
+    const send = (ip: string) => onRequestPost(ctx({ body: { messages: MESSAGES, stream: false }, headers: { 'cf-connecting-ip': ip }, run, env }))
+    // A short message is charged about 40, nearly all for the reply.
+    for (let i = 0; i < 2; i++) expect((await send('203.0.113.90')).status).toBe(200)
+    const calls = run.mock.calls.length
+    const res = await send('203.0.113.90')
+    expect(res.status).toBe(429)
+    expect(((await res.json()) as { error: unknown }).error).toMatchObject({ type: 'quota_exhausted', code: 'daily_limit' })
+    expect(run).toHaveBeenCalledTimes(calls)
+    expect((await send('203.0.113.91')).status).toBe(200)
   })
 
   it('limits requests with no client address instead of skipping the limit', async () => {

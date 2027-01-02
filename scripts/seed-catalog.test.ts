@@ -44,6 +44,7 @@ const EXPECTED_TABLES = [
   'asset_uploads',
   'audit_events',
   'blog_posts',
+  'chat_daily_usage',
   'current_events',
   'data_notices',
   'dataset_categories',

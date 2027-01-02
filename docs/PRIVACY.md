@@ -373,6 +373,12 @@ leaving your device, by the nature of how AI models work.
 - **We do not keep a copy** of your Orbit messages on our servers.
   Our proxy forwards the request, streams back the response, and
   holds nothing
+- **We limit how much one address can use in a day**, so nobody can use
+  up Orbit for everyone. We do not store your IP address for this. We
+  turn it into a number from 0 to 4,095 that about a million addresses
+  share, and keep how much AI time that number has used today. The
+  number changes every day, and old ones are deleted when the next
+  day's are written
 - **Your chat history stays on your device**, in your browser's
   session storage, which is cleared when you close the tab. Clearing the
   chat clears the history

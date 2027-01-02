@@ -174,6 +174,13 @@ CREATE TABLE blog_posts (
   FOREIGN KEY (event_id)  REFERENCES current_events(id) ON DELETE SET NULL
 );
 
+CREATE TABLE chat_daily_usage (
+  day      TEXT NOT NULL,
+  bucket   INTEGER NOT NULL,
+  neurons  INTEGER NOT NULL,
+  PRIMARY KEY (day, bucket)
+);
+
 CREATE TABLE current_events (
   id             TEXT PRIMARY KEY,              -- ULID (newUlid)
   origin_node    TEXT NOT NULL,                 -- node_id, denormalized (federation-ready)

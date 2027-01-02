@@ -2725,6 +2725,7 @@ is [`scripts/lib/expected-bindings.ts`](../scripts/lib/expected-bindings.ts).
 | `VOICE_STREAM_MODEL` | plaintext | 14.5 | STT model override |
 | `YOUTUBE_API_KEY` | secret | 14.5 | YouTube suggestions |
 | `KILL_VOICE` | plaintext | 14.5 | Stops the Cloud voice engine, not the browser's |
+| `ORBIT_ADDRESS_DAILY_NEURONS` | plaintext | — | How much Workers AI one visitor's address can spend on Orbit's chat in a day. The default is 5000, about 25 replies. Raise it if many people share one address, as in a school or a museum. `0` turns the cap off |
 | `LEGEND_PROXY_HOSTS` | plaintext | — | Extra hosts `/api/legend` may fetch legends from: comma-separated exact hostnames, HTTPS only. Needed only for legends hosted outside the SOS CDN and your R2 public base; without it, Orbit doesn't describe those legends. List only hosts you control: a shared host admits everyone's files on it |
 | `FEEDBACK_ADMIN_TOKEN` | secret | 6.4 | Bearer fallback for legacy admin routes |
 | `CATALOG_R2_BUCKET` | plaintext | 8.2 | Bucket name for the S3-API paths; must match `CATALOG_R2` |
@@ -3164,6 +3165,10 @@ Quota resets daily. Sustained use needs Workers Paid — a docent
 turn that tool-calls `search_datasets` burns ~50 neurons across the
 embed + chat round-trip, so ~200 turns/day exhausts the free
 ceiling.
+
+If it happens to one place only, that address may have spent its daily
+share. Everyone in a school or museum usually shares one address. Raise
+`ORBIT_ADDRESS_DAILY_NEURONS` for them.
 
 ### Zip-download shows "size unknown"
 R2 CORS. No console error means the request succeeded but
