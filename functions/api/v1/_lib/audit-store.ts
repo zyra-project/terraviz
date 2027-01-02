@@ -49,6 +49,7 @@ export type AuditSubjectKind =
   | 'youtube_channel'
   | 'video_source'
   | 'data_notice'
+  | 'orbit_place'
 
 /**
  * `action` is a free-form, dotted token recording *what happened*.
@@ -101,6 +102,10 @@ export type AuditAction =
   | 'data_notice.update'
   | 'data_notice.delete'
   | 'data_notice.assign'
+  | 'orbit_place.create'
+  | 'orbit_place.update'
+  | 'orbit_place.delete'
+  | 'orbit_place.new_key'
   | 'blog.create'
   | 'blog.update'
   | 'blog.publish'

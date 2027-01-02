@@ -530,6 +530,26 @@ footer.site-footer {
       session storage, which is cleared when you close the tab. Clearing the
       chat clears the history</li>
       </ul>
+      <h3>Asking Orbit from another place</h3>
+      <p>The people who run this site can let other places, such as a website,
+      an exhibit or a globe in a virtual world, pass questions to this
+      site&#39;s Orbit. When you ask Orbit there:</p>
+      <ul>
+      <li><strong>Your question, and up to two earlier questions and answers</strong>, go
+      through this site to Cloudflare Workers AI, as a message typed here
+      does. We do not store or log them. We keep only how many questions
+      each place asked each day and how much AI time they used</li>
+      <li><strong>If that place is a website your browser asks from</strong>, your IP
+      address reaches us with the question, as it does on any web request.
+      We hold it in memory, for about an hour or until the server&#39;s memory
+      is cleared, to limit how fast one visitor can ask, and do not store it</li>
+      <li><strong>If that place has its own server</strong>, we see that server instead of
+      you. It may send a random tag so that one visitor cannot use up
+      everyone&#39;s questions, and we ask places never to send your name or
+      account. The tag is held in memory the same way and not stored</li>
+      <li><strong>That place has its own privacy practices</strong>, which this policy does
+      not cover</li>
+      </ul>
       <h3>Vision Mode</h3>
       <p>When you turn on Vision Mode in Orbit settings, the app attaches a
       screenshot of your current globe view to each message so the AI can
@@ -706,6 +726,10 @@ footer.site-footer {
       reply back. The proxy does not log or store message contents. If
       you configure a different AI provider in Orbit settings, messages
       bypass our proxy entirely and go directly to that provider</li>
+      <li><strong>Questions from other places</strong> that this site lets use its Orbit:
+      the same path to Workers AI, with no copy of the question or the
+      answer kept. Cloudflare D1 holds two counts per place per day
+      (section 4)</li>
       <li><strong>Orbit voice service</strong> (only with the <strong>Cloud (Cloudflare)</strong> voice
       engine): our Cloudflare Workers endpoints pass your audio to Workers
       AI to turn it into text, and the text Orbit speaks (its reply, the

@@ -497,6 +497,32 @@ CREATE TABLE node_settings (
   FOREIGN KEY (updated_by) REFERENCES publishers(id)
 );
 
+CREATE TABLE orbit_places (
+  id              TEXT PRIMARY KEY,
+  name            TEXT NOT NULL,
+  kind            TEXT NOT NULL CHECK (kind IN ('site', 'key')),
+  origin          TEXT,
+  key_hash        TEXT,
+  key_hint        TEXT,
+  daily_limit     INTEGER NOT NULL,
+  enabled         INTEGER NOT NULL DEFAULT 1,
+  created_by      TEXT NOT NULL,
+  created_at      TEXT NOT NULL,
+  updated_by      TEXT NOT NULL,
+  updated_at      TEXT NOT NULL,
+  FOREIGN KEY (created_by) REFERENCES publishers(id),
+  FOREIGN KEY (updated_by) REFERENCES publishers(id)
+);
+
+CREATE TABLE orbit_usage (
+  place_id   TEXT NOT NULL,
+  day        TEXT NOT NULL,
+  neurons    INTEGER NOT NULL DEFAULT 0,
+  questions  INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (place_id, day),
+  FOREIGN KEY (place_id) REFERENCES orbit_places(id) ON DELETE CASCADE
+);
+
 CREATE TABLE publishers (
   id              TEXT PRIMARY KEY,           -- ULID
   email           TEXT NOT NULL UNIQUE,
@@ -694,6 +720,9 @@ CREATE INDEX idx_event_dataset_links_dataset ON event_dataset_links(dataset_id, 
 CREATE INDEX idx_featured_datasets_position ON featured_datasets(position);
 CREATE INDEX idx_feed_connectors_enabled ON feed_connectors(enabled);
 CREATE UNIQUE INDEX idx_node_identity_singleton ON node_identity(singleton);
+CREATE UNIQUE INDEX idx_orbit_places_key_hash ON orbit_places(key_hash);
+CREATE UNIQUE INDEX idx_orbit_places_name ON orbit_places(lower(name));
+CREATE UNIQUE INDEX idx_orbit_places_origin ON orbit_places(origin);
 CREATE INDEX idx_renditions_dataset ON dataset_renditions(dataset_id);
 CREATE INDEX idx_tours_visibility ON tours(visibility, retracted_at, published_at);
 CREATE INDEX idx_video_index_host ON video_index (content_host);

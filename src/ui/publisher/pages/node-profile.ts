@@ -25,6 +25,8 @@ import { buildErrorCard } from '../components/error-card'
 import { attachToolbar, renderMarkdownToolbar } from '../components/markdown-toolbar'
 import { FEATURES_CHANGE_EVENT, featureLabel, resetFeaturesCache } from '../features'
 import { buildEmbeddingCard, embedPolicyFromSettings, embedProblemFromSettings } from '../components/embedding-card'
+import { buildOrbitPlacesCard, ORBIT_PLACES_ENDPOINT, orbitPlacesFromResponse } from '../components/orbit-places-card'
+import type { OrbitPlace } from '../../../types/orbit-places'
 import { buildDataNoticeCard } from '../components/data-notice-card'
 import { fetchDataNoticeLibrary, type DataNoticeLibrary } from '../data-notice-library'
 import type { EmbedPolicyProblem, NodeSettingsResponse } from '../types'
@@ -118,7 +120,7 @@ export async function renderNodeProfilePage(
   const fetchFn = options.fetchFn
   mount.replaceChildren(shell(el('p', { className: 'publisher-loading', textContent: t('publisher.nodeProfile.loading') })))
 
-  const [meRes, profileRes, settingsRes, noticeLibrary] = await Promise.all([
+  const [meRes, profileRes, settingsRes, noticeLibrary, orbitPlacesRes] = await Promise.all([
     publisherGet<MeResponse>(ME_ENDPOINT, { fetchFn }),
     publisherGet<ProfileResponse>(PROFILE_ENDPOINT, { fetchFn }),
     // Best-effort — an older deploy without the route (404) just
@@ -129,6 +131,9 @@ export async function renderNodeProfilePage(
     // Data notices card. On its own seam, so the page's call-count
     // assertions never see it.
     fetchDataNoticeLibrary({ fetchFn: options.noticeFetchFn }),
+    // Best-effort: a caller who is not an admin (403), a node without
+    // 0064 or an older deploy gets no card.
+    publisherGet<unknown>(ORBIT_PLACES_ENDPOINT, { fetchFn }),
   ])
 
   for (const res of [meRes, profileRes]) {
@@ -169,6 +174,7 @@ export async function renderNodeProfilePage(
     embedding: settingsRes.ok ? embedPolicyFromSettings(settingsRes.data) : null,
     embeddingProblem: settingsRes.ok ? embedProblemFromSettings(settingsRes.data) : undefined,
     canEditEmbedding: isAdmin,
+    orbitPlaces: isAdmin && orbitPlacesRes.ok ? orbitPlacesFromResponse(orbitPlacesRes.data) : null,
     noticeLibrary,
     fetchFn,
     noticeFetchFn: options.noticeFetchFn,
@@ -197,6 +203,8 @@ interface FormState {
   /** The data-notice library, or null to hide its card. Admins edit,
    *  every other caller of this page sees it read-only. */
   noticeLibrary: DataNoticeLibrary | null
+  /** The places that may use Orbit, or null to hide the card. */
+  orbitPlaces: OrbitPlace[] | null
   fetchFn?: typeof fetch
   noticeFetchFn?: typeof fetch
   navigate?: (url: string) => void
@@ -460,6 +468,11 @@ function renderForm(mount: HTMLElement, state: FormState): void {
         fetchFn: state.fetchFn,
         navigate: state.navigate,
       }),
+    )
+  }
+  if (state.orbitPlaces) {
+    sections.push(
+      buildOrbitPlacesCard({ places: state.orbitPlaces, fetchFn: state.fetchFn, navigate: state.navigate, confirm: state.confirm }),
     )
   }
   if (state.noticeLibrary) {

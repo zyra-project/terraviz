@@ -601,5 +601,13 @@
   "probe.compact.faintAbove": "The VR headset's short form of probe.faintAbove (\"more than {value}, not colored\"), on a color scale that runs from high to low. Its line fits about 14 characters. {value} is a number with its units.",
   "probe.orNoData": "Added after a pointer reading at the very bottom of the encoding, where the data file also stores places with no data (outside the weather model's area, for example), so the two cannot be told apart. {reading} is one of the other probe.* readings, e.g. 'less than 4.8 µg m-3, not colored' or 'at most -10 °C'. Keep 'or': either the reading is true or there is no data there.",
   "probe.compact.orNoData": "The VR headset's short form of probe.orNoData. {reading} is one of the probe.compact.* forms or a plain value. Its line is narrow, so keep it short.",
-  "volume.readout.spoken.groundHeld": "Read aloud by screen readers in place of volume.readout.groundHeld, with the same meaning. No parentheses or middle dots, which some screen readers read out as symbols."
+  "volume.readout.spoken.groundHeld": "Read aloud by screen readers in place of volume.readout.groundHeld, with the same meaning. No parentheses or middle dots, which some screen readers read out as symbols.",
+  "publisher.orbitPlaces.today.one": "{count} is questions asked today; {used} and {limit} are numbers of neurons, Cloudflare's billing unit for AI use (not brain cells).",
+  "publisher.orbitPlaces.total": "A neuron here is Cloudflare's billing unit for AI use, not a brain cell. {total} is a number.",
+  "publisher.orbitPlaces.limit.hint": "A neuron here is Cloudflare's billing unit for AI use, not a brain cell. {cost} and {hold} are numbers.",
+  "publisher.orbitPlaces.enabled": "Checkbox label: this place may use Orbit now.",
+  "publisher.orbitPlaces.key.heading": "Heading over a secret key shown once. {name} is the place's name.",
+  "publisher.orbitPlaces.keyHint": "{hint} is the last four characters of a secret key.",
+  "publisher.orbitPlaces.kind.legend": "Heading over two choices for how an outside place connects to Orbit.",
+  "publisher.orbitPlaces.save.aria": "Spoken label of the Save button in the row of the place called {name}."
 }
