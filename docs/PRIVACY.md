@@ -377,6 +377,27 @@ leaving your device, by the nature of how AI models work.
   session storage, which is cleared when you close the tab. Clearing the
   chat clears the history
 
+### Asking Orbit from another place
+
+The people who run this site can let other places, such as a website,
+an exhibit or a globe in a virtual world, pass questions to this
+site's Orbit. When you ask Orbit there:
+
+- **Your question, and up to two earlier questions and answers**, go
+  through this site to Cloudflare Workers AI, as a message typed here
+  does. We do not store or log them. We keep only how many questions
+  each place asked each day and how much AI time they used
+- **If that place is a website your browser asks from**, your IP
+  address reaches us with the question, as it does on any web request.
+  We hold it in memory for up to an hour to limit how fast one visitor
+  can ask, and do not store it
+- **If that place has its own server**, we see that server instead of
+  you. It may send a random tag so that one visitor cannot use up
+  everyone's questions, and we ask places never to send your name or
+  account. The tag is held in memory for up to an hour and not stored
+- **That place has its own privacy practices**, which this policy does
+  not cover
+
 ### Vision Mode
 
 When you turn on Vision Mode in Orbit settings, the app attaches a
@@ -566,6 +587,10 @@ Everything we store runs on **Cloudflare**:
   reply back. The proxy does not log or store message contents. If
   you configure a different AI provider in Orbit settings, messages
   bypass our proxy entirely and go directly to that provider
+- **Questions from other places** that this site lets use its Orbit:
+  the same path to Workers AI, with no copy of the question or the
+  answer kept. Cloudflare D1 holds two counts per place per day
+  (section 4)
 - **Orbit voice service** (only with the **Cloud (Cloudflare)** voice
   engine): our Cloudflare Workers endpoints pass your audio to Workers
   AI to turn it into text, and the text Orbit speaks (its reply, the
