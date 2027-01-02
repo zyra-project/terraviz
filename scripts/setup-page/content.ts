@@ -701,7 +701,7 @@ export const TROUBLESHOOTING = [
   },
   {
     symptom: 'Orbit stops showing dataset chips after working briefly',
-    fix: 'Free-tier neuron exhaustion, not a fault. The chat panel shows a reduced-functionality badge and quota resets daily. A docent turn burns roughly 50 neurons, so about 200 turns a day exhausts the free ceiling — sustained use needs Workers Paid.',
+    fix: 'Free-tier neuron exhaustion, not a fault. The chat panel shows a reduced-functionality badge and quota resets daily. A question to Orbit burns about 65 to 75 neurons, so 130 to 150 a day exhausts the free ceiling — sustained use needs Workers Paid.',
   },
   {
     symptom: 'verify-deploy SKIPs the publisher checks',

@@ -16,6 +16,35 @@ referenced in [`README.md`](README.md).
 
 ---
 
+## Unreleased - This site's Orbit asks the shared service
+
+The built-in chat now asks `POST /api/v1/orbit/ask`, as other places do
+([`docs/ORBIT_EVERYWHERE_PLAN.md`](docs/ORBIT_EVERYWHERE_PLAN.md), step
+4). The server writes Orbit's instructions.
+
+- **Removed: `/api/chat/completions`.** It ran any instructions a caller
+  sent. Anything still calling it gets an error and no answer, including a page left open
+  since before the update, which uses its local engine until it is
+  reloaded. Move a rate-limiting rule from it to `/api/v1/orbit/ask`.
+- **Gone for the built-in AI:** the camera that sent a picture of the
+  globe, and the model picker. An AI that a visitor connects keeps both.
+- Answers are shorter, arrive whole, and do one thing at a time.
+- A question costs about 65 to 75 neurons, where it was estimated at 215
+  to 450, so the default daily cap for one address is about 65 to 75
+  questions.
+- **An AI that a visitor connects** now reads a dataset's legend picture
+  itself, when nobody wrote what the legend says. That request used to
+  name a Cloudflare model, which most providers refused.
+- `CATALOG_DB` is now needed for Orbit's AI answers. Without it Orbit
+  uses its local engine.
+- `/api/models` lists only the model that answers.
+- For places that ask: six new acts a place can list in `can`, and
+  `fixed`, which says when `answer` is one of the node's own sentences.
+
+No migration.
+
+---
+
 ## Unreleased - Say what a legend picture shows
 
 - The dataset form has a new box, "What the legend says", under the

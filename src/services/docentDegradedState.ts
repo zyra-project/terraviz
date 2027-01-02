@@ -5,9 +5,9 @@
  * Phase 1f/D — session-scoped degraded-mode state for the docent.
  *
  * The docent's chat path can land in a "Workers AI quota exhausted"
- * state if the Pages function's `/api/chat/completions` returns 503 (or
- * 429, from its daily cap for one address)
- * `quota_exhausted` or `/api/v1/search` returns
+ * state if the built-in AI (`orbitService.ts`) falls back with
+ * `quota_exhausted` or `daily_limit`, a connected one answers with a
+ * quota error, or `/api/v1/search` returns
  * `degraded: 'quota_exhausted'`. When that happens we want:
  *
  *   1. A persistent visible badge in the chat UI — current copy is

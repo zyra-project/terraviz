@@ -3,7 +3,7 @@
 
 /**
  * The per-node `orbit` feature gate for the edge endpoints only Orbit
- * calls — `/api/chat/completions`, `/api/models` and `/api/voice/*`
+ * calls — `/api/v1/orbit/ask`, `/api/models` and `/api/voice/*`
  * (`src/types/node-features.ts`).
  *
  * The public SPA hides Orbit when the node turns it off, so in normal

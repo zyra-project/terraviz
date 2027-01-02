@@ -430,7 +430,7 @@ function costPanel(): string {
   <div style="display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px;margin:0 0 16px">
     ${col('free', 'Free plan', '$0', 'var(--tv-warn)', [
       [
-        'Orbit throttles after ~200 conversations a day',
+        'Orbit throttles after about 130 to 150 questions a day',
         'Workers AI gives you 10,000 Neurons daily and a docent turn costs about 50. Past that the chat panel shows a "Reduced functionality" badge and the quota resets overnight. This is the one ceiling you cannot buy past without upgrading.',
       ],
       [
@@ -457,7 +457,7 @@ function costPanel(): string {
   <div style="${EYEBROW};margin:0 0 10px">Who runs Orbit's language model</div>
   <div style="display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px;margin:0 0 16px">
     ${aiCard('workers', 'Cloudflare Workers AI', 'Nothing to run or maintain — the \`AI\` binding is all it needs.', {
-      free: 'Throttles after roughly 200 conversations a day on the free plan.',
+      free: 'Throttles after about 130 to 150 questions a day on the free plan.',
       paid: 'Included in your $5.',
     })}
     ${aiCard('local', 'A model you run yourself', 'Ollama, LM Studio, or anything OpenAI-compatible on your own network. No throttle and no per-turn cost, whichever plan you are on — and visitor questions never leave your building.')}
@@ -610,7 +610,7 @@ function preflight(): string {
         <span style="font:600 13.5px/1.4 var(--tv-font-sans);color:var(--tv-text-dim)">${i + 1}. ${esc(s.title.replace(/^Enable /, ''))} — you chose the free plan</span>
         <span style="flex:none;background:var(--tv-surface-3);color:var(--tv-text-dim);border:1px solid var(--tv-border);border-radius:999px;padding:2px 8px;font:600 9px/1.5 var(--tv-font-sans);letter-spacing:.07em;text-transform:uppercase">your choice</span>
       </div>
-      <div style="font-size:13px;line-height:1.5;color:var(--tv-text-dim);text-wrap:pretty">Nothing to do. Every resource in this install still gets created — you just have a smaller daily allowance of each. Orbit throttles after roughly 200 conversations a day, and that is the ceiling you cannot buy past. <a href="#cost">Change plan</a></div>
+      <div style="font-size:13px;line-height:1.5;color:var(--tv-text-dim);text-wrap:pretty">Nothing to do. Every resource in this install still gets created — you just have a smaller daily allowance of each. Orbit throttles after about 130 to 150 questions a day, and that is the ceiling you cannot buy past. <a href="#cost">Change plan</a></div>
     </div>
   </div>`
 

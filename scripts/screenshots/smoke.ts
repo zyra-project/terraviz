@@ -221,7 +221,8 @@ const checks: Check[] = [
   },
   {
     name: 'Orbit local engine answers a chat message',
-    fixtures: catalogFixtures(),
+    // The node's AI away, or the live one would answer through the proxy.
+    fixtures: [{ url: '/api/v1/orbit/ask', status: 503, json: { error: 'unavailable' } }, ...catalogFixtures()],
     async run(page) {
       await gotoApp(page, '/?catalog=true')
       await page.locator('#browse-overlay').waitFor({ state: 'visible' })

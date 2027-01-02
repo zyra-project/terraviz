@@ -138,7 +138,9 @@ it is the one Orbit's chat already makes. The visitor-facing version
 that needs nothing is already available: the full app with `chat=1` on
 a flat panel (that doc's Option E), where each conversation is private.
 **Rides:** the node's own catalog + the Workers AI path in
-`functions/api/chat/completions.ts` + Phase 2's in-world controller.
+`functions/api/v1/orbit/ask.ts`
+([`ORBIT_EVERYWHERE_PLAN.md`](ORBIT_EVERYWHERE_PLAN.md)) + Phase 2's
+in-world controller.
 **Contract:** the script sends a question and the current dataset id.
 The node builds Orbit's prompt itself and returns a short answer and at
 most one dataset id. It checks that id against its catalog: images and

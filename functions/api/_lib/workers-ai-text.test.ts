@@ -9,7 +9,7 @@
  */
 
 import { describe, expect, it } from 'vitest'
-import { extractModelText, extractModelToolCalls } from './workers-ai-text'
+import { extractModelText } from './workers-ai-text'
 
 describe('extractModelText', () => {
   it('reads the classic { response: string } envelope', () => {
@@ -37,25 +37,5 @@ describe('extractModelText', () => {
     expect(extractModelText({ unrelated: true })).toBeNull()
     expect(extractModelText(null)).toBeNull()
     expect(extractModelText(42)).toBeNull()
-  })
-})
-
-describe('extractModelToolCalls', () => {
-  const calls = [{ id: 'c1', type: 'function', function: { name: 'load', arguments: '{}' } }]
-
-  it('reads top-level tool_calls (classic Workers AI shape)', () => {
-    expect(extractModelToolCalls({ response: '', tool_calls: calls })).toEqual(calls)
-  })
-
-  it('reads choices[].message.tool_calls (OpenAI shape)', () => {
-    expect(
-      extractModelToolCalls({ choices: [{ message: { content: null, tool_calls: calls } }] }),
-    ).toEqual(calls)
-  })
-
-  it('returns null when the reply carries no tool calls', () => {
-    expect(extractModelToolCalls({ response: 'just text' })).toBeNull()
-    expect(extractModelToolCalls({ choices: [{ message: { content: 'text' } }] })).toBeNull()
-    expect(extractModelToolCalls(null)).toBeNull()
   })
 })

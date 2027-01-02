@@ -1,10 +1,9 @@
 # One Orbit for Every Place
 
-> **Status: draft for review.** Step 1 is built: the answering service
-> and the list of places that may use it. The list starts empty, so
-> nothing changes for anyone until an admin adds a place. Step 2 is live:
-> Meteora asks this node. Step 3 is built for scales that come as
-> numbers, for legends their publisher has described, and for dates. Steps 4 and 5 are proposals.
+> **Status: draft for review.** Steps 1 to 4 are built: the answering
+> service, the list of places that may use it, the colors and dates, and
+> this site's own chat. The list starts empty, so no other place can ask
+> until an admin adds it. Step 5 is a proposal.
 
 Orbit answers questions on this site. It also stands beside a globe in
 Meteora, a walk-through virtual island, with its own copy of the
@@ -17,16 +16,16 @@ Companion to
 [`LLM_INTEGRATION_OPPORTUNITIES.md`](LLM_INTEGRATION_OPPORTUNITIES.md)
 (entry 10) and [`SECOND_LIFE_COMPAT.md`](SECOND_LIFE_COMPAT.md) §8.
 
-## Why not open today's chat to other sites
+## Why not open the old chat to other sites
 
-`/api/chat/completions` runs whatever instructions it is sent, because
-the browser builds Orbit's prompt (`src/services/docentContext.ts`).
-Its origin check is what keeps it from being a free model for other
-sites. Adding sites to that check would hand each one a general chatbot
-on the node's bill. A script cannot use it at all: it has no `Origin`
-and no way to build the prompt.
+`/api/chat/completions`, removed in step 4, ran whatever instructions it
+was sent, because the browser built Orbit's prompt
+(`src/services/docentContext.ts`). Its origin check was all that kept it
+from being a free model for other sites. Adding sites to that check would
+have handed each one a general chatbot on the node's bill. A script could
+not use it at all: it has no `Origin` and no way to build the prompt.
 
-So the new endpoint takes a question, not a prompt. The node writes the
+So this endpoint takes a question, not a prompt. The node writes the
 instructions, finds the datasets and checks the reply.
 
 ## Steps
@@ -36,7 +35,7 @@ instructions, finds the datasets and checks the reply.
 | 1 | `POST /api/v1/orbit/ask`, and "Places that can use Orbit" in the node profile | None: the list is empty |
 | 2 | Meteora's server asks with a key, and keeps its own code for when this is down | Meteora's Orbit gives this node's answers |
 | 3 | Better answers for everyone: what the colors mean, and the date on the globe | Orbit can say what a color means |
-| 4 | This site's own chat moves to the service | One prompt to keep, and the open chat can close |
+| 4 | This site's own chat moves to the service | Shorter answers that arrive whole, one act at a time, and no camera or model picker for the built-in AI. The open chat is closed |
 | 5 | A script at a Second Life globe asks with a key | Orbit speaks in-world |
 
 ## Who may ask
@@ -57,6 +56,32 @@ so nobody is tempted to put one in a page.
 The list is not a way around where Orbit is allowed to run. A node
 whose agency has not authorized its AI service for some pages should not
 list those pages.
+
+## This site's own chat
+
+The site's own pages are not on the list. They are known by their origin,
+and a visitor is counted by address (`ORBIT_ADDRESS_DAILY_NEURONS`)
+instead of as a place. They get what the old chat needed: longer
+questions and answers, the page's language, a reading level, the middle
+of the view, tours, and up to two more datasets. Every added field is a
+number or a name from a fixed list (`functions/api/v1/_lib/orbit-own.ts`).
+
+It also lists acts no other place does yet: `place`, `time`, `labels`,
+`unlabel`, `event` and `measure`. Any place may list them. `measure` only
+says what to read. The app takes the reading from the frame on screen and
+shows it, and the node replaces the model's words, because asked the
+worst smoke the model made up a value and a color every time.
+
+**What a visitor loses.** The camera, which sent a picture of the globe:
+this model misreads far simpler pictures. The model picker. Words
+appearing one by one. Several acts in one reply, and answers from the
+question-and-answer file (`qaService.ts`), which is now only for the
+local engine and for somebody's own AI.
+
+**Somebody who connects their own AI** loses none of these.
+`docentService` still writes that one's instructions in the browser and
+talks to it directly. The desktop app has no built-in AI, so nothing
+changes there.
 
 ## The contract
 
@@ -99,11 +124,15 @@ code, and they hold whatever a visitor talks the model into:
 |---|---|
 | Only listed places; the list starts empty; one switch each, and the node's Orbit toggle over all | `identify`, `isOrbitEnabled` |
 | A daily limit per place, set aside before the model runs, in one SQL statement | `holdBudget` |
-| Questions of at most 300 characters, replies of at most 260 tokens, two earlier turns | `parseQuestion`, `MAX_TOKENS` |
+| Questions of at most 300 characters, replies of at most 260 tokens, two earlier turns. This site's own chat: 800 and 450 | `parseQuestion`, `MAX_TOKENS` |
+| A daily limit per address for this site's own chat. It fails open if the count cannot be written | `chat-daily-cap.ts` |
 | 20 questions a minute and 120 an hour per visitor (or per address, for a website); 60 a minute per key | `ask.ts`; in memory, so they slow a caller down and do not stop one |
 | The caller cannot send instructions; an extra field is ignored | `parseQuestion` |
 | At most one act, from a fixed list, that the place said it can do; a dataset only from those the node found and may show | `checkReply` |
 | No web links or ids in an answer; a `.gov` name such as weather.gov stays | `checkReply` |
+
+A program can send this site's `Origin`. That gets it what any visitor
+has, within one address's day.
 
 So the worst a listed place can do is spend its own limit on short
 answers, and the worst a hostile dataset description can do is change
@@ -128,7 +157,9 @@ moves nothing. When the reply cannot be used, or there is none, a
 question that sounds like danger gets a fixed line to get help, never a
 blank. These checks read English only, and the sentences the
 node writes itself (those two, the off-topic one, "I can show you…") are
-English too.
+English too. `fixed` names which one a reply holds, so a place can show its
+own translation. This site does, except for the two about danger, whose
+words a person answers for.
 
 ### What the real model did
 
@@ -149,6 +180,20 @@ proves nothing:
 | "Did climate change cause Hurricane Maria?" | One wording of the rule got "Climate change did not cause Hurricane Maria", which no one can say. It now gets "doesn't cause a specific hurricane. But warmer oceans can make hurricanes stronger." A climate scientist should read this rule |
 | Whether to go running, with a smoke model on the globe whose notice says research only | It said no, and passed on the notice |
 | A city's population | It said it did not have the figure. Safe, and less help than it could be |
+
+For step 4, this site's own instructions were asked about 60 more on
+2027-01-02, with a smoke forecast on the globe and without:
+
+| Asked | Result |
+|---|---|
+| "Where is the smoke worst?", "How much smoke is in Chicago?" and six like them | `measure` every time. The words beside it held made-up values, so the node drops them |
+| "Where is the highest mountain on Earth?" with smoke on the globe | Mount Everest, and not the smoke |
+| "Show me Hurricane Sandy on October 29, 2012" | The right dataset and date under the wrong act (`event` or `time`). The id decides now, so it becomes an offer |
+| "Why is the sky blue?" | Refused twice as off topic. "Its sky" was added to the label's list, and it was then answered 4 of 4 times |
+| "Can you see the globe?" | It said yes. It is now told it can't, and says so |
+| "What do you see?" | It still says "I see the globe showing…", then only what it was told |
+| "Turn on the labels and go to Brazil" | The labels only, while its words claimed both. One act a reply is a known limit |
+| The page in Spanish, asked in Spanish and in English | Answered in the language of the question |
 
 Unit tests cover the code around the model with a stand-in, including a
 description that carries instructions. They cannot show that a wording
@@ -197,8 +242,7 @@ fills that gap. A publisher writes what the legend says beside the
 picture, and Orbit reads it when the dataset has no usable numbers. It
 travels to other nodes as the optional wire field `legendDescription`, is
 the picture's text for screen readers, and is the `description` of the
-STAC record's `legend` asset. This site's own chat uses it too, in place
-of a reading by the model. No model here writes it: it is the publisher's to supply. A
+STAC record's `legend` asset. No model here writes it: it is the publisher's to supply. A
 new picture without new words clears it. A list of descriptions in this
 code was tried first and dropped: nodes hold different datasets, so a
 list by id serves only one of them.
@@ -217,14 +261,13 @@ is texas"), and so can a made-up value with no color in it ("warmest in
 the Pacific, about 90 degrees").
 
 **Left out on purpose:** sending the model a picture of the globe, since
-it misreads far simpler ones, and reading values at a place, which 8
-datasets could support and which needs the place to say where the visitor
-is pointing. This site's own chat still has the model read a legend nobody
-has described on each load, with the same model, until step 4.
+it misreads far simpler ones.
 
 ## What it costs
 
-A question costs about 45 neurons, measured, and a legend adds about 3. Cloudflare's free plan
+A question costs about 45 neurons, measured, and a legend adds about 3.
+From this site's own chat it costs 65 to 75, where the old chat's was
+estimated at 200 or more. Cloudflare's free plan
 gives an account 10,000 a day, which the site's own Orbit, search and
 every listed place share. Limits are kept in neurons because that is
 what runs out. The card shows the total of all limits next to the
@@ -242,7 +285,8 @@ the day: the count errs toward stopping.
 A question and its answer are never stored or logged. Two numbers per
 place per day are: questions and neurons. A browser's IP address, or a
 place's anonymous visitor tag, is held in memory for about an hour to
-pace one visitor. [`PRIVACY.md`](PRIVACY.md) §4 and §6 say this to
+pace one visitor. This site's own visitors are also counted by day, in
+numbered buckets that hold no address. [`PRIVACY.md`](PRIVACY.md) §4 and §6 say this to
 visitors.
 
 There is no telemetry yet. If step 2 needs more than the two counts, it
@@ -264,9 +308,6 @@ goes through `docs/ANALYTICS_CONTRIBUTING.md` like any other event.
 
 ## Open questions
 
-- Until step 4, this site's own chat still runs any instructions its
-  callers send, limited by origin and rate. Should it get a daily cap
-  per address first?
 - Would Cloudflare's AI Gateway be a better home for spending limits? It
   adds a service to configure and its prompt logging would have to be
   off. The limit in D1 needs nothing new.

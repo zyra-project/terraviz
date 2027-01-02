@@ -17,6 +17,8 @@ import {
   executeProbeValue,
   executeSummarizeRegion,
   analysisAvailability,
+  analysisChip,
+  measurementActions,
   valuesQuestionKind,
   type FindExtremumResult,
   type SummarizeRegionResult,
@@ -26,6 +28,7 @@ import { fetchApprovedEvents, type PublicEvent } from './eventsService'
 import { parseIntent, generateResponse, searchDatasets, evaluateAutoLoad } from './docentEngine'
 import { clearDegraded as clearDegradedState, markDegraded as markDegradedState } from './docentDegradedState'
 import { withdrawOrbit } from './orbitAvailability'
+import { askOrbit, BUILT_IN_MODEL, isBuiltInAi } from './orbitService'
 import { apiFetch } from './catalogSource'
 import { isModelTool, searchHitsForPrompt, toolResultMessage } from './docentModelFields'
 import { ensureLoaded as ensureQALoaded, getRelevantQA } from './qaService'
@@ -42,14 +45,6 @@ const CONFIG_STORAGE_KEY = 'sos-docent-config'
  *  keeps the highest-weighted events visible. */
 const CURRENT_EVENTS_INJECTION_CAP = 12
 
-/**
- * Default vision-capable model for Cloudflare Workers AI. `llama-4-scout`
- * is natively multimodal AND supports function calling, so the eye-icon
- * screenshot path can now call `search_catalog` alongside the image —
- * which was impossible with the previous `llama-3.2-11b-vision` fallback
- * (that model doesn't support tools and has a separate non-OpenAI API).
- */
-const CF_VISION_MODEL = 'llama-4-scout'
 const VISION_TIMEOUT_MS = 60000
 
 /** Detect localhost dev where the Cloudflare /api proxy may be unavailable. */
@@ -165,15 +160,13 @@ export function readCurrentTime(): string | null {
 }
 
 /**
- * A data URL that carries an image the node's chat route accepts: a
+ * A data URL that carries an image an AI can be sent: a
  * raster type, base64, and at least one byte. A 0×0 canvas gives
- * `data:,` and an empty blob `data:image/png;base64,`; the route
+ * `data:,` and an empty blob `data:image/png;base64,`; an AI
  * refuses either, which would cost the whole turn, so they are left
  * off and the turn goes ahead without an image.
  */
 export function isImageDataUrl(url: string | null | undefined): url is string {
-  // The chat route's own rule (`IMAGE_DATA_URL_RE` in
-  // functions/api/chat/completions.ts), so nothing this accepts is refused there.
   return !!url && /^data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/]+=*$/.test(url)
 }
 
@@ -225,9 +218,6 @@ async function describeLegendAsync(dataset: Dataset, config: DocentConfig): Prom
 
     if (!config.enabled || !config.apiUrl) return
 
-    // Always use the vision model for the describe call regardless of user's chat model
-    const describeCfg: DocentConfig = { ...config, model: CF_VISION_MODEL }
-
     const describeMessages: LLMMessage[] = [
       {
         role: 'system',
@@ -246,7 +236,7 @@ async function describeLegendAsync(dataset: Dataset, config: DocentConfig): Prom
     ]
 
     let description = ''
-    const stream = streamChat(describeMessages, [], describeCfg, { timeoutMs: VISION_TIMEOUT_MS })
+    const stream = streamChat(describeMessages, [], config, { timeoutMs: VISION_TIMEOUT_MS })
     for await (const chunk of stream) {
       if (controller.signal.aborted) return
       if (chunk.type === 'delta') description += chunk.text
@@ -291,7 +281,8 @@ export function initLegendForDataset(dataset: Dataset, config: DocentConfig): vo
     legendCache.legendDescription = quotedLegend(dataset.legendDescription)
     legendCache.legendDescriptionForDatasetId = dataset.id
   }
-  if (!dataset.legendLink) return
+  // The built-in AI gets what the colors mean from its own server.
+  if (!dataset.legendLink || isBuiltInAi(config.apiUrl)) return
   void describeLegendAsync(dataset, config)
 }
 
@@ -320,12 +311,8 @@ const tauriInvoke: ((cmd: string, args?: Record<string, unknown>) => Promise<unk
 const DEFAULT_CONFIG: DocentConfig = {
   apiUrl: IS_TAURI ? '' : '/api',
   apiKey: '',
-  // Default to llama-4-scout on the CF proxy. It's natively multimodal
-  // (text + images in one model, no vision auto-switch needed) and
-  // supports function calling (tools forwarded via toolStreamShim),
-  // which enables highlight_region, add_marker, fly_to, and other
-  // globe control tools to work on the CF path.
-  model: IS_TAURI ? '' : 'llama-4-scout',
+  // Only for another AI: the built-in one picks its own.
+  model: IS_TAURI ? '' : BUILT_IN_MODEL,
   enabled: true,
   readingLevel: 'general',
   visionEnabled: false,
@@ -842,7 +829,7 @@ export async function executeListFeaturedDatasets(
  * Test if the configured LLM is reachable and the model is available.
  */
 export async function testConnection(config: DocentConfig): Promise<AvailabilityResult> {
-  return checkAvailability(config)
+  return checkAvailability(isBuiltInAi(config.apiUrl) ? { ...config, model: BUILT_IN_MODEL } : config)
 }
 
 /**
@@ -1536,31 +1523,21 @@ export async function* processMessage(
   const localResponse = generateResponse(intent, datasets, currentDataset, searchResults)
   const yieldedIds = new Set<string>()
 
+  /** Load an exact match at once, as the local engine does for a search. */
+  function* autoLoad(): Generator<DocentStreamChunk> {
+    const result = intent.type === 'search' && searchResults ? evaluateAutoLoad(searchResults) : null
+    if (!result) return
+    const load = (d: { id: string; title: string }): ChatAction => ({ type: 'load-dataset', datasetId: d.id, datasetTitle: d.title })
+    for (const d of [result.autoLoad, ...result.alternatives]) yieldedIds.add(d.id)
+    yield { type: 'auto-load', action: load(result.autoLoad), alternatives: result.alternatives.map(load) }
+  }
+
   // When LLM is enabled, let it be the sole source of dataset recommendations.
   // Only use local engine actions as a fallback when LLM is unavailable.
   const llmEnabled = cfg.enabled && !!cfg.apiUrl
 
   if (!llmEnabled) {
-    // Phase 2: Check for auto-load on search intents
-    if (intent.type === 'search' && searchResults) {
-      const results = searchResults
-      const autoResult = evaluateAutoLoad(results)
-      if (autoResult) {
-        const action = {
-          type: 'load-dataset' as const,
-          datasetId: autoResult.autoLoad.id,
-          datasetTitle: autoResult.autoLoad.title,
-        }
-        const alternatives = autoResult.alternatives.map(d => ({
-          type: 'load-dataset' as const,
-          datasetId: d.id,
-          datasetTitle: d.title,
-        }))
-        yieldedIds.add(action.datasetId)
-        for (const alt of alternatives) yieldedIds.add(alt.datasetId)
-        yield { type: 'auto-load', action, alternatives }
-      }
-    }
+    yield* autoLoad()
 
     // Yield local actions immediately (skip any already yielded by auto-load)
     if (localResponse.actions) {
@@ -1575,7 +1552,51 @@ export async function* processMessage(
 
   // --- Try LLM for richer text ---
   logger.info('[Docent] Config state:', { enabled: cfg.enabled, apiUrl: cfg.apiUrl, model: cfg.model })
-  if (cfg.enabled && cfg.apiUrl) {
+  if (llmEnabled && isBuiltInAi(cfg.apiUrl)) {
+    const outcome = await askOrbit({
+      question: input,
+      history,
+      datasets,
+      current: currentDataset,
+      level: cfg.readingLevel,
+      view: getMapViewContext?.() ?? null,
+      timeLabel: readCurrentTime,
+    })
+    if (outcome.kind === 'refused') {
+      withdrawOrbit('chat')
+      yield { type: 'done', fallback: true }
+      return
+    }
+    if (outcome.kind === 'answer') {
+      clearDegradedState()
+      if (outcome.text) yield { type: 'delta', text: outcome.text }
+      for (const action of outcome.actions) yield { type: 'action', action }
+      if (outcome.eventId) {
+        // The card, the dataset and the camera move all come from the
+        // approved event here, as they do for another AI's marker.
+        const events = await fetchApprovedEvents()
+        yield* emitValidatedActions(`${outcome.text}\n<<EVENT:${outcome.eventId}>>`, datasets, yieldedIds, events)
+      }
+      yield {
+        type: 'done',
+        fallback: false,
+        llmContext: {
+          systemPrompt: '',
+          model: BUILT_IN_MODEL,
+          readingLevel: cfg.readingLevel as ReadingLevel,
+          visionEnabled: false,
+          fallback: false,
+          historyCompressed: false,
+          roundsCount: 1,
+        },
+      }
+      return
+    }
+    if (outcome.spent) {
+      markDegradedState('quota_exhausted')
+      yield* autoLoad()
+    }
+  } else if (llmEnabled) {
     const turnIndex = Math.floor(history.length / 2)
     const visionActive = cfg.visionEnabled && isImageDataUrl(screenshotDataUrl)
     const cache = getLegendCache()
@@ -1719,24 +1740,7 @@ export async function* processMessage(
       // the dataset as a button rather than auto-loading the best
       // match — a regression vs the chat-side-only fallback that
       // 1f/O introduced and Copilot's 6th-round review caught.
-      if (intent.type === 'search' && searchResults) {
-        const autoResult = evaluateAutoLoad(searchResults)
-        if (autoResult) {
-          const action = {
-            type: 'load-dataset' as const,
-            datasetId: autoResult.autoLoad.id,
-            datasetTitle: autoResult.autoLoad.title,
-          }
-          const alternatives = autoResult.alternatives.map(d => ({
-            type: 'load-dataset' as const,
-            datasetId: d.id,
-            datasetTitle: d.title,
-          }))
-          yieldedIds.add(action.datasetId)
-          for (const alt of alternatives) yieldedIds.add(alt.datasetId)
-          yield { type: 'auto-load', action, alternatives }
-        }
-      }
+      yield* autoLoad()
       // Emit the local engine's load-dataset actions (chips) that
       // were skipped above because llmEnabled was true at the
       // top-of-function check. Mirrors the !llmEnabled action
@@ -1847,36 +1851,15 @@ export async function* processMessage(
      *  extremum the camera move and the pin. One place, so the
      *  pre-measured path and the tool-call path cannot drift. */
     function* emitMeasurement(r: FindExtremumResult | SummarizeRegionResult): Generator<DocentStreamChunk> {
-      const text = (r as FindExtremumResult).valueText ?? (r as SummarizeRegionResult).meanText
-      if (text && !measuredTextsThisTurn.has(text)) {
-        measuredTextsThisTurn.add(text)
-        const at = r as FindExtremumResult
-        yield {
-          type: 'action',
-          action: {
-            type: 'measurement',
-            valueText: text,
-            ...(Number.isFinite(at.lat) ? { lat: at.lat } : {}),
-            ...(Number.isFinite(at.lon) ? { lon: at.lon } : {}),
-            ...(r.frameTime ? { frameTime: r.frameTime } : {}),
-            ...(r.dataset ? { dataset: r.dataset } : {}),
-            ...(r.datasetId ? { datasetId: r.datasetId } : {}),
-          },
+      for (const action of measurementActions(r)) {
+        if (action.type === 'measurement') {
+          if (measuredTextsThisTurn.has(action.valueText)) continue
+          measuredTextsThisTurn.add(action.valueText)
+        } else if (action.type === 'fly-to') {
+          if (flewThisTurn) break
+          flewThisTurn = true
         }
-      }
-      const ext = r as FindExtremumResult
-      if (ext.kind && Number.isFinite(ext.lat) && Number.isFinite(ext.lon) && !flewThisTurn) {
-        flewThisTurn = true
-        // `fromMeasurement` so the chat does not hold these behind a
-        // Load button for some *other* dataset the same reply happens
-        // to recommend — this camera move belongs to the frame already
-        // on the globe.
-        yield { type: 'action', action: { type: 'fly-to', lat: ext.lat!, lon: ext.lon!, fromMeasurement: true } }
-        const label = ext.pinLabel ?? `${ext.value ?? ''} ${ext.units ?? ''}`.trim()
-        yield {
-          type: 'action',
-          action: { type: 'add-marker', lat: ext.lat!, lng: ext.lon!, fromMeasurement: true, ...(label ? { label } : {}) },
-        }
+        yield { type: 'action', action }
       }
     }
 
@@ -1980,12 +1963,6 @@ export async function* processMessage(
         : []),
     ]
 
-    // Auto-switch to vision model when using the default CF proxy
-    const normalizedUrl = cfg.apiUrl.replace(/\/+$/, '')
-    const visionCfg = visionActive && normalizedUrl === '/api'
-      ? { ...cfg, model: CF_VISION_MODEL }
-      : cfg
-
     // Phase 4: check if Apple Intelligence on-device model is available.
     // When it is, we route through streamChatLocal (Tauri plugin) instead of
     // streamChat (HTTP). The provider selection is transparent to the rest of
@@ -1994,7 +1971,7 @@ export async function* processMessage(
 
     const llmContext: LLMContextSnapshot = {
       systemPrompt,
-      model: useAppleIntelligence ? 'apple-intelligence' : visionCfg.model,
+      model: useAppleIntelligence ? 'apple-intelligence' : cfg.model,
       readingLevel: cfg.readingLevel as ReadingLevel,
       visionEnabled: visionActive,
       fallback: false,
@@ -2055,8 +2032,8 @@ export async function* processMessage(
 
           logger.info(`[Docent] LLM request (attempt ${attempt}/${MAX_LLM_ATTEMPTS}, round ${round}/${MAX_TOOL_CALL_ROUNDS}):`, {
             provider: useAppleIntelligence ? 'apple-intelligence' : 'openai-compat',
-            url: useAppleIntelligence ? '(on-device)' : `${visionCfg.apiUrl.replace(/\/+$/, '')}/chat/completions`,
-            model: useAppleIntelligence ? 'apple-intelligence' : visionCfg.model,
+            url: useAppleIntelligence ? '(on-device)' : `${cfg.apiUrl.replace(/\/+$/, '')}/chat/completions`,
+            model: useAppleIntelligence ? 'apple-intelligence' : cfg.model,
             messageCount: conversationMessages.length,
             toolCount: tools.length,
             vision: visionActive,
@@ -2065,7 +2042,7 @@ export async function* processMessage(
           // Phase 4: route to on-device provider when selected, otherwise HTTP
           const stream = useAppleIntelligence
             ? streamChatLocal(conversationMessages, tools, visionActive ? { timeoutMs: VISION_TIMEOUT_MS } : undefined)
-            : streamChat(conversationMessages, tools, visionCfg, visionActive ? { timeoutMs: VISION_TIMEOUT_MS } : undefined)
+            : streamChat(conversationMessages, tools, cfg, visionActive ? { timeoutMs: VISION_TIMEOUT_MS } : undefined)
 
           for await (const chunk of stream) {
             switch (chunk.type) {
@@ -2346,18 +2323,12 @@ export async function* processMessage(
               // number the model asked for and a number we took
               // unprompted are presented identically.
               if (result.ok) yield* emitMeasurement(result as FindExtremumResult | SummarizeRegionResult)
-              if (result.ok && resultScope && resultScope.kind !== 'bbox') {
-                const key = `${resultScope.kind}:${resultScope.name ?? ''}`
-                if (!analysisChipsThisAttempt.has(key)) {
+              if (result.ok) {
+                for (const action of analysisChip(resultScope)) {
+                  const key = JSON.stringify(action)
+                  if (analysisChipsThisAttempt.has(key)) continue
                   analysisChipsThisAttempt.add(key)
-                  yield {
-                    type: 'action',
-                    action: {
-                      type: 'show-analysis',
-                      scope: resultScope.kind,
-                      ...(resultScope.name ? { regionName: resultScope.name } : {}),
-                    },
-                  }
+                  yield { type: 'action', action }
                 }
               }
             } else if (call.name === 'search_events') {

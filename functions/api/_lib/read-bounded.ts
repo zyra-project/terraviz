@@ -9,7 +9,7 @@
  * stream as soon as the limit is passed rather than draining it.
  *
  * Used by `/api/legend` (an upstream image) and, for request bodies,
- * `/api/chat/completions`, the two feedback routes and the two voice
+ * `/api/v1/orbit/ask`, the two feedback routes and the two voice
  * routes. The result is a fresh buffer holding exactly the body.
  */
 export async function readBounded(

@@ -351,28 +351,41 @@ are used only for debugging.
 ## 4. Orbit — chatting with the AI docent
 
 Orbit is the in-app AI chat assistant. When you send it a message,
-the app sends your message (and, if Vision Mode is on, a screenshot
-of the current globe view) to an AI language model to generate a
-reply. There is no way to get an AI reply without that message
+the app sends your message to an AI language model to generate a
+reply. So the reply can fit what you are looking at, the app also sends
+which dataset is on the globe and its date, where the globe is turned
+and how far it is zoomed, the app's language, your reading level, how a
+3D layer is drawn if one is showing, and recent messages from the
+conversation (for the default AI, up to two earlier questions and
+answers). There is no way to get an AI reply without that message
 leaving your device, by the nature of how AI models work.
 
 ### Where your messages go
 
-- **By default**, messages go to a Cloudflare Workers AI model, via
-  a small proxy service we run on Cloudflare. Workers AI is
+- **By default on the web**, messages go to a Cloudflare Workers AI
+  model, via a small service we run on Cloudflare. Workers AI is
   Cloudflare's own hosted-models offering; messages are processed
   only to generate the reply and are not used to train Cloudflare's
   models. Cloudflare's published policy applies in addition to this
-  one
+  one. The desktop app calls no AI until you configure one
 - **If you configure a different provider** under Orbit settings
   (for example, OpenAI, Ollama running on your own computer, or a
-  self-hosted endpoint), messages go directly to that provider. Our
-  proxy is not involved, and their privacy policy governs what
-  happens to those messages. Terraviz has no visibility
-  into the contents
+  self-hosted endpoint), messages go directly to that provider, which
+  writes the answers, and their privacy policy governs what happens to
+  those messages. That provider also gets the edges of your view and the
+  countries and oceans in it, readings from the data on the globe, a
+  shortened form of older messages, and the picture of a dataset's
+  legend when you load one that has no written description. With Vision
+  Mode on it also gets a picture of the globe, and the last place you
+  pointed at with its value
+- **Finding datasets, with a different provider.** The app also sends
+  your message, or search words that provider picks from it, to our
+  search service, which passes them to Cloudflare Workers AI to find
+  datasets that match. We do not store the text. For a minute we keep the
+  results, under a code made from the words
 - **We do not keep a copy** of your Orbit messages on our servers.
-  Our proxy forwards the request, streams back the response, and
-  holds nothing
+  Our service passes the question to the AI, sends back the answer, and
+  stores neither
 - **We limit how much one address can use in a day**, to make it
   harder to use up Orbit for everyone. We do not store your IP address
   for this. We use it to pick a number from 0 to 4,095, and we store an
@@ -380,7 +393,10 @@ leaving your device, by the nature of how AI models work.
   addresses could get the same number, but on a quiet day yours may be
   the only one using it. The number is picked again each day (UTC). Old
   entries are deleted the next time someone chats on a later day.
-  Cloudflare's database backups can keep them for up to 30 days more
+  Cloudflare's database backups can keep them for up to 30 days more.
+  To limit how fast one visitor can ask, we also hold your IP address in
+  memory, for about an hour or until the server's memory is cleared, and
+  do not store it
 - **Your chat history stays on your device**, in your browser's
   session storage, which is cleared when you close the tab. Clearing the
   chat clears the history
@@ -408,11 +424,10 @@ site's Orbit. When you ask Orbit there:
 
 ### Vision Mode
 
-When you turn on Vision Mode in Orbit settings, the app attaches a
-screenshot of your current globe view to each message so the AI can
-describe what you are looking at. The screenshot goes to whichever
-AI provider is configured (see above). We do not store screenshots
-on our servers.
+The default AI never gets a picture of your globe. If you configure a
+different provider, you can turn on Vision Mode in Orbit settings. The
+app then attaches a screenshot of your current globe view to each
+message, and it goes directly to that provider. We do not receive it.
 
 ### Talking to Orbit by voice
 
@@ -555,12 +570,15 @@ improve the AI docent. Specifically, a rating submits:
 - Recent conversation context (the newest of the last 100 messages
   that fit in ~48 KB), trimmed to each message's ID, role, text and
   timestamp — no personal metadata beyond that
-- The system prompt that was in effect for that reply (this
-  describes how we configured the model — not anything about you)
+- If you configured a different AI provider, the system prompt that was
+  in effect for that reply (the instructions the app gave the model,
+  which include the dataset and the globe view at the time)
 - Basic model configuration — the model name, reading level, and
   whether Vision Mode was on
 - The dataset that was loaded when you rated, and the turn number
   in the conversation
+- Which datasets you loaded from that reply, whether the built-in
+  offline helper wrote it, and whether older messages were shortened
 - Any free-text comment you optionally add, and any tags you select
 - A message ID so that if you change your rating later, we update
   the existing record instead of creating a duplicate
@@ -592,11 +610,12 @@ Everything we store runs on **Cloudflare**:
 - **Crash reports**: Cloudflare D1, in a separate table from feedback
 - **Orbit's daily limit**: Cloudflare D1, as a day, a number from 0 to
   4,095 and an estimated usage total (section 4)
-- **Orbit chat proxy**: our Cloudflare Workers endpoint forwards your
-  message to the AI model that generates the reply and streams the
-  reply back. The proxy does not log or store message contents. If
+- **Orbit chat**: our Cloudflare Workers endpoint passes your
+  message to the AI model that generates the reply and sends the
+  reply back. It does not log or store message contents. If
   you configure a different AI provider in Orbit settings, messages
-  bypass our proxy entirely and go directly to that provider
+  go directly to that provider instead, and our search service gets the
+  words used to find datasets (section 4)
 - **Questions from other places** that this site lets use its Orbit:
   the same path to Workers AI, with no copy of the question or the
   answer kept. Cloudflare D1 holds two counts per place per day
@@ -720,8 +739,9 @@ profiles, or sell to third parties.
   someone you trust can build the app with the compile-time
   telemetry flag disabled. Those builds emit nothing
 - **Use Orbit with a self-hosted AI** (for example, Ollama on your
-  own computer) so chat messages never leave your network. Configure
-  this under Orbit settings. (If you speak your messages, the voice
+  own computer) so the AI that answers you is your own. Your message, or
+  words from it, still goes to our search service to find datasets
+  (section 4). Configure this under Orbit settings. (If you speak your messages, the voice
   engine hears them first; see section 4)
 - **Choose where your voice goes, or don't use it.** Type instead of
   speaking, keep **Hands-free** set to Off, and pick the **Voice

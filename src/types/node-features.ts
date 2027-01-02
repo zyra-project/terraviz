@@ -39,7 +39,7 @@
  * - `orbit`     — Orbit, the generative-AI docent: the chat panel and
  *                 every way into it in the public SPA, plus the edge
  *                 endpoints its chat and voice call
- *                 (`/api/chat/completions`, `/api/models`,
+ *                 (`/api/v1/orbit/ask`, `/api/models`,
  *                 `/api/voice/*`; `/api/legend`, a plain image proxy,
  *                 is left alone). Off **hides** Orbit
  *                 rather than leaving it on its local keyword engine —

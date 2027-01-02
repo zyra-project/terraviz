@@ -112,7 +112,7 @@ A collapsible **Tools** menu (wrench icon) provides access to map overlays (labe
 
 **`playbackController.ts`** manages video playback state: play/pause toggling, frame stepping, scrubber synchronization, and closed caption loading.
 
-**`docentService.ts`** orchestrates Orbit, the digital docent. It runs a local keyword engine instantly (always available, no network required), then streams a richer response from an LLM in parallel. If the LLM is unavailable it falls back to the local engine transparently. The LLM is instructed to embed `<<LOAD:DATASET_ID>>` markers in its response; the service parses these into load actions that appear as inline buttons in the chat panel.
+**`docentService.ts`** orchestrates Orbit, the digital docent. It runs a local keyword engine instantly (always available, no network required), and asks an AI for a richer one: this node's own, through `/api/v1/orbit/ask`, or any the visitor connects. If the LLM is unavailable it falls back to the local engine transparently. A connected LLM is instructed to embed `<<LOAD:DATASET_ID>>` markers in its response; the service parses these into load actions that appear as inline buttons in the chat panel.
 
 **`time.ts`** and **`fetchProgress.ts`** are small utilities — one parses ISO 8601 durations and maps video playback time to real-world dates, the other wraps `fetch` to report download progress as a percentage.
 
@@ -330,13 +330,14 @@ Orbit is a conversational AI guide embedded in the globe. Click **Ask Orbit** to
 `docentService.processMessage()` uses a **hybrid approach**:
 
 1. **Local engine** (`docentEngine.ts`) — instant keyword matching, always available offline
-2. **LLM stream** (`llmProvider.ts`) — richer conversational responses via any OpenAI-compatible API
+2. **The node's own AI** (`orbitService.ts` → `/api/v1/orbit/ask`) — the default on the web; the server writes Orbit's instructions
+3. **Your own AI** (`llmProvider.ts`) — any OpenAI-compatible API you connect
 
 If the LLM is unavailable or returns an error the local engine handles the response automatically.
 
 ### Dataset loading from chat
 
-The LLM embeds `<<LOAD:DATASET_ID>>` markers inline with its response text. `docentService.ts` parses these (and bare `INTERNAL_...` IDs as a fallback) into `action` chunks. `chatUI.ts` converts each action into an inline load button rendered inside the message bubble.
+The node's own AI names at most one action, which the app carries out. A connected LLM embeds `<<LOAD:DATASET_ID>>` markers inline with its response text. `docentService.ts` parses these (and bare `INTERNAL_...` IDs as a fallback) into `action` chunks. `chatUI.ts` converts each action into an inline load button rendered inside the message bubble.
 
 ### LLM configuration
 

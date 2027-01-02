@@ -629,6 +629,14 @@
 .chat-vision-hint.visible { display: block; }
 .chat-vision-hint strong { color: #b8d9f2; font-weight: 600; }
 
+.chat-input-limit {
+    padding: calc(0.3rem * var(--ui-scale)) calc(0.6rem * var(--ui-scale));
+    font-size: calc(0.65rem * var(--ui-scale));
+    line-height: 1.4;
+    color: var(--color-text-secondary);
+}
+.chat-input-limit:empty { padding: 0; }
+
 /* Welcome state */
 .chat-welcome {
     text-align: center;

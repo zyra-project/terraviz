@@ -41,7 +41,7 @@ import {
 import { latLonToTexelUv, uvToTexelInSize } from './datasetProbe'
 import { isTransparentLuma, lumaToValue, type ColorScale } from '../types/color-scale'
 import type { LumaSnapshot } from './glLumaSampler'
-import type { DatasetOverlayOptions } from '../types'
+import type { ChatAction, DatasetOverlayOptions } from '../types'
 import { resolveRegion } from '../data/regions'
 import { logger } from '../utils/logger'
 
@@ -631,6 +631,47 @@ export function executeFindExtremum(
         }
       : {}),
   }
+}
+
+/**
+ * The app's own account of a reading: the card, and for an extremum the
+ * camera move and the pin. One place, so every path that takes a reading
+ * shows it the same way.
+ */
+export function measurementActions(r: ProbeValueResult | SummarizeRegionResult | FindExtremumResult): ChatAction[] {
+  const at = r as FindExtremumResult
+  const text = at.valueText ?? (r as SummarizeRegionResult).meanText
+  const placed = Number.isFinite(at.lat) && Number.isFinite(at.lon)
+  const actions: ChatAction[] = []
+  if (text) {
+    actions.push({
+      type: 'measurement',
+      valueText: text,
+      ...(Number.isFinite(at.lat) ? { lat: at.lat } : {}),
+      ...(Number.isFinite(at.lon) ? { lon: at.lon } : {}),
+      ...(r.frameTime ? { frameTime: r.frameTime } : {}),
+      ...(r.dataset ? { dataset: r.dataset } : {}),
+      ...(r.datasetId ? { datasetId: r.datasetId } : {}),
+    })
+  }
+  if (at.kind && placed) {
+    const label = at.pinLabel ?? `${at.value ?? ''} ${at.units ?? ''}`.trim()
+    // `fromMeasurement` so the chat does not hold these behind a Load
+    // button for some *other* dataset the same reply recommends: this
+    // camera move belongs to the frame already on the globe.
+    actions.push(
+      { type: 'fly-to', lat: at.lat!, lon: at.lon!, fromMeasurement: true },
+      { type: 'add-marker', lat: at.lat!, lng: at.lon!, fromMeasurement: true, ...(label ? { label } : {}) },
+    )
+  }
+  return actions
+}
+
+/** The chip that opens Analyze on the region just measured. None for a
+ *  box, which the panel's picker cannot select. */
+export function analysisChip(scope: ResolvedScope | undefined): ChatAction[] {
+  if (!scope || scope.kind === 'bbox') return []
+  return [{ type: 'show-analysis', scope: scope.kind, ...(scope.name ? { regionName: scope.name } : {}) }]
 }
 
 /**

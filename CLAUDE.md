@@ -139,7 +139,7 @@ agent, run that one.
 | `src/services/mapRenderer.ts`, `src/services/earthTileLayer.ts`, `src/services/tilePreloader.ts`, `src/services/photorealEarth.ts` | `Web GIS Developer` |
 | `src/i18n/`, non-English `locales/`, CSS that could break RTL | `Internationalization Engineer` |
 | `functions/api/v1/publish/**`, `src/types/publisher-roles.ts`, `functions/api/v1/_lib/{access-auth,preview-token}.ts`, `functions/api/_feedback-auth.ts` (the feedback admin routes' Access check), `wrangler.toml`, `public/_headers`, `public/_routes.json`, `functions/_middleware.ts`, `src/types/node-embedding.ts` (its origin validator writes a response header), `.github/workflows/**` not routed elsewhere | `Application Security Engineer` |
-| `functions/api/chat/**`, `functions/api/models.ts`, `functions/api/_lib/workers-ai-*.ts`, `functions/api/v1/_lib/{blog-generate,events-enrich,event-tour}.ts`, `src/services/{llmProvider,docentService,docentEngine,docentAnalysisTools,appleIntelligenceProvider}.ts`, any new `import.meta.env.VITE_*` | `AI-Generated Code Security Auditor` |
+| `functions/api/v1/orbit/**`, `functions/api/v1/_lib/orbit-{ask,own}.ts`, `functions/api/models.ts`, `functions/api/_lib/workers-ai-*.ts`, `functions/api/v1/_lib/{blog-generate,events-enrich,event-tour}.ts`, `src/services/{llmProvider,orbitService,docentService,docentEngine,docentAnalysisTools,appleIntelligenceProvider}.ts`, any new `import.meta.env.VITE_*` | `AI-Generated Code Security Auditor` |
 | `src-tauri/**`, `src/services/multiOutput/**`, `src/services/windowChrome.ts`, `.github/workflows/{release,desktop}.yml` | `Desktop App Engineer` |
 | `src/output/projectorWarp.ts`, `src/services/multiOutput/{warpImport,storedZip,warpStorage}.ts`, `src/ui/outputWarpUI.ts` | `Code Reviewer`, and check sphere-sim's `sphere-sim/projector-layout@1`: no agent reviews projector optics |
 | `src/services/{voiceCloudEngines,voiceWsStreaming,llmProvider}.ts`, `functions/api/voice/`, `functions/api/feedback*.ts`, `functions/api/general-feedback*.ts`, `functions/api/_feedback-helpers.ts`, `functions/api/_standalone-feedback.ts`, `functions/api/v1/publish/{feedback,analytics,analytics-export}.ts`, `src/ui/publisher/pages/users.ts`, `docs/PRIVACY.md` | `Privacy Engineer` |
@@ -485,10 +485,11 @@ Orbit is the AI chat assistant. Understanding its architecture is essential for 
 
 ### Hybrid architecture
 
-`docentService.processMessage()` runs two paths concurrently:
+`docentService.processMessage()` has a local engine and one of two AI paths:
 
 1. **Local engine** (`docentEngine.ts`) — instant keyword/intent matching, no network required, always available
-2. **LLM stream** (`llmProvider.ts` → `docentContext.ts`) — streams from any OpenAI-compatible endpoint
+2. **Built-in AI** (`orbitService.ts` → `POST /api/v1/orbit/ask`) — when the API address is this site's `/api`. The server writes the instructions; the browser sends facts and gets back words and at most one act. No camera, no model choice, no streaming. Design: [`docs/ORBIT_EVERYWHERE_PLAN.md`](docs/ORBIT_EVERYWHERE_PLAN.md)
+3. **The visitor's own AI** (`llmProvider.ts` → `docentContext.ts`) — streams from any OpenAI-compatible endpoint, with the prompt built in the browser. The next two sections are about this path only
 
 If the LLM errors or is disabled, the local engine result is used as the response. When the LLM succeeds it is the sole source of dataset recommendations.
 
@@ -509,12 +510,12 @@ History is compressed: the last 3 exchanges are sent verbatim; older messages ar
 ### LLM configuration
 
 Stored in `localStorage` under `sos-docent-config`. Defaults:
-- `apiUrl`: `/api` (Cloudflare proxy in production; override to a direct URL for local dev)
-- `model`: `llama-3.1-70b` (populated from `/models` endpoint dropdown)
+- `apiUrl`: `/api` on the web, the built-in AI; empty on desktop, which has none
+- `model`: only for another AI (populated from its `/models`); the built-in one ignores it
 - `apiKey`: empty
 - `enabled`: true
 
-> On localhost the Cloudflare `/api` proxy is unavailable. The docent falls back to local engine automatically if the LLM is unreachable.
+> On localhost `/api` goes through the dev server's proxy to a node. The docent falls back to local engine automatically if the LLM is unreachable.
 
 > **Desktop (Tauri)**: API keys are stored in the OS keychain via `keychain.rs`, not localStorage. `saveConfig()` accepts a `persistApiKey` flag — pass `true` only from the settings form save handler to avoid erasing the keychain on unrelated config changes. The Tauri HTTP plugin (`@tauri-apps/plugin-http`) is used for all LLM requests to bypass webview CORS restrictions when connecting to local servers (Ollama, LM Studio, etc.).
 
@@ -854,7 +855,7 @@ or missing hashing/sanitization of free-text fields.
 ## Deployment
 
 ### Web
-Cloudflare Pages. Orbit's default LLM path is Cloudflare Workers AI: `functions/api/chat/completions.ts` runs the `AI` binding edge-side and streams an OpenAI-shaped SSE response (no external API key in the client bundle), with `functions/api/models.ts` backing the "Test Connection" button. External OpenAI-compatible providers are configured client-side only (Tools → Orbit Settings; localStorage / desktop keychain) — there is no server-side `LLM_PROVIDER_*` proxy.
+Cloudflare Pages. Orbit's default LLM path is Cloudflare Workers AI: `functions/api/v1/orbit/ask.ts` writes Orbit's instructions and runs the `AI` binding edge-side (no external API key in the client bundle), with `functions/api/models.ts` backing the "Test Connection" button. External OpenAI-compatible providers are configured client-side only (Tools → Orbit Settings; localStorage / desktop keychain) — there is no server-side `LLM_PROVIDER_*` proxy.
 
 ### Desktop
 Tauri v2. Three CI/CD workflows:

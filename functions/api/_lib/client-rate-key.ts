@@ -37,7 +37,7 @@ export function clientRateKey(address: string): string {
 // --- The limiter that counts by that key ---------------------------------
 // In memory and per isolate, so it bounds one caller's pace on one
 // isolate rather than across the edge: a floor, not a quota. Moved here
-// from the voice routes when `/api/chat/completions` needed it, for the
+// from the voice routes when Orbit's chat needed it, for the
 // reason `clientRateKey` was: so the routes cannot drift.
 
 interface RateEntry { count: number; resetAt: number }

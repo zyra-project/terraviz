@@ -372,6 +372,9 @@ export interface MapViewContext {
    * record's text reaches the prompt through it.
    */
   volume?: MapViewVolume
+  /** The moment the dataset on the globe is showing, in UTC, while its
+   *  time label says so. */
+  shownAt?: string
 }
 
 /** A volume's vertical scale and span, for Orbit's view context: the
@@ -686,6 +689,9 @@ export interface ChatMessage {
    *  (`chatNotice.ts`). */
   noticeDatasetIds?: string[]
   timestamp: number
+  /** The local engine wrote it, with no AI. Saved with the message, which
+   *  `llmContext` is not. */
+  offline?: true
   /** LLM context that produced this response (docent messages only, in-memory only) */
   llmContext?: LLMContextSnapshot
 }

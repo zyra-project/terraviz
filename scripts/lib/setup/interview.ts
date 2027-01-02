@@ -383,8 +383,8 @@ export const MANUAL_STEPS: ManualStep[] = [
     why:
       'Optional — every product this node binds has a Workers Free ' +
       'allocation, so a free-plan account installs and runs. What you buy ' +
-      'is headroom. Workers AI stops at 10,000 Neurons a day, roughly 200 ' +
-      'Orbit turns, and that ceiling cannot be raised without upgrading. ' +
+      'is headroom. Workers AI stops at 10,000 Neurons a day, about 130 to 150 ' +
+      'Orbit questions, and that ceiling cannot be raised without upgrading. ' +
       'It fails soft, which is worse than failing loudly: Orbit quietly ' +
       'degrades to its keyword engine mid-demo. Pages Functions are capped ' +
       'too, at 100,000 requests a day for the account: every page view, ' +
