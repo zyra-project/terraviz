@@ -313,13 +313,15 @@ export function checkReply(text: string | null, ask: OrbitQuestion, found: Found
   }
   // Asked to recite its rules, the model tends to leave the label out.
   if (raw.topic === 'other' || !TOPICS.some(topic => topic === raw.topic)) return unusable({ answer: OFF_TOPIC, mood: 'plain', act: null })
+  // A space, not nothing: the text on either side of what is taken out
+  // must not join into something this was meant to remove.
   let answer = oneLine(raw.say, ANSWER_MAX)
     .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
-    .replace(/\bhttps?:\/\/\S+/gi, '')
+    .replace(/\bhttps?:\/\/\S+/gi, ' ')
     // Some programs make a bare name into a link. An agency's stays:
     // weather.gov is what the rules tell it to say.
-    .replace(/\b(?:www\.\S+|(?:[a-z0-9-]+\.)+(?:com|net|org|io|co|info|biz|xyz|app|dev|me|ru|cn|link|shop|site|online|top)\b(?:\/\S*)?)/gi, '')
-    .replace(/\b[0-9A-HJKMNP-TV-Z]{26}\b/g, '')
+    .replace(/\b(?:www\.\S+|(?:[a-z0-9-]+\.)+(?:com|net|org|io|co|info|biz|xyz|app|dev|me|ru|cn|link|shop|site|online|top)\b(?:\/\S*)?)/gi, ' ')
+    .replace(/\b[0-9A-HJKMNP-TV-Z]{26}\b/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
   if (!answer) return null
