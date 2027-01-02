@@ -264,7 +264,7 @@ describe('what goes in', () => {
       return /^LEGEND: (.*)$/m.exec(promptOf(run)[0].content)?.[1]
     }
     const scale = JSON.stringify({ vmin: 0, vmax: 9, units: 'km', stops: [{ t: 0, rgba: [255, 0, 0, 255] }, { t: 1, rgba: [255, 0, 0, 255] }] })
-    expect(await legend(`color_scale = '${scale}'`)).toBe('What each color means, in km. red: 0 to 9. The lowest color can also mean no data.')
+    expect(await legend(`color_scale = '${scale}'`)).toBe('What each color means, in km. red: 0 to 9 or above. The lowest color can also mean no data.')
     expect(await legend("legend_ref = 'https://x.example/legend.png'")).toMatch(/^you have not read it/)
     expect(await legend(null)).toMatch(/^there is none to go by/)
     expect(await legend(null, '')).toMatch(/no dataset is showing/)
@@ -488,9 +488,7 @@ describe('what comes out', () => {
     ['What is this map of the Arctic?', 'Arctic sea ice, with white for the thickest ice and blue for open water.'],
     ['Cool. The map is pretty, how do I read it?', 'The blue areas are cold water and the red areas are warm.'],
     ['How big is Greenland?', 'Greenland is white with ice, about 2.2 million square kilometers.'],
-    ['How bad is the flood in Houston now?', 'Houston is dark blue, so move to higher ground now.'],
     ['What about fire danger in California now?', 'California is under a red flag warning. It means do not light fires outside.'],
-    ['Is the water in Toledo safe now?', 'The water near Toledo is green with toxic algae. It can make you sick, so do not drink it.'],
     ['What color is the warmest water in the Pacific?', 'The warmest water is dark red.'],
     ['What color means cold in the Arctic?', 'Cold is blue.'],
     ['What color is Mars?', 'Mars is red because of rusty iron in its soil.'],
@@ -507,18 +505,29 @@ describe('what comes out', () => {
     expect((await read(await post({ question, dataset: ICE }))).answer).toBe(say)
   })
 
-  const LIVE = "For what's happening now, check weather.gov or your own country's weather service."
+  const LIVE = "For what's happening now, check weather.gov or your own country's weather service, and follow local officials."
   it.each([
     ['Is there a tornado in Texas now?', 'Take shelter immediately if you see a tornado.', 'Texas is red.'],
     ['How bad is the flood in Houston now?', 'So stay off the roads and move to higher ground.', 'Houston is dark blue.'],
     ['How bad is the smoke in Denver now?', 'It is best to stay inside and wear a mask.', 'Denver is red. That means thick smoke.'],
     ['Is the smoke in Denver bad now?', 'This map is experimental and not for health decisions.', 'Denver is red.'],
+    ['How smoky is California on this map?', 'Keep your windows closed and limit time outdoors.', 'California is dark brown here.'],
+    ['How hot is Arizona now?', 'Drink plenty of water and rest in the shade.', 'Arizona is dark red.'],
+    ['How smoky is California on this map?', 'Avoid the U.S. Gulf coast today.', "California is pale yellow. You don't need to worry about the smoke. It is not dangerous to go outside."],
+    ['Is there a warning in Texas now?', 'Listen to local officials.', "Texas is dark red. There's no official warning there. Red means Texas is in exceptional drought."],
+    ['How smoky is California now?', 'Wear a mask.', "Don't worry, California is pale yellow on the map."],
     ['Is the hurricane near Miami now?', "It's best to check weather.gov for warnings.", 'Yes. Miami is red.'],
   ])('keeps the advice when it drops a made-up color: %s', async (question, advice, madeUp) => {
     for (const say of [`${advice} ${madeUp}`, `${madeUp} ${advice}`]) {
       const { post } = await setup({ reply: said({ topic: 'globe', say }) })
       expect((await read(await post({ question, dataset: ICE }))).answer).toBe(`${advice} ${CANT_SEE} ${LIVE}`)
     }
+  })
+
+  it('keeps advice that names the color, and says it cannot see it', async () => {
+    const say = 'Houston is dark blue, so move to higher ground now.'
+    const { post } = await setup({ reply: said({ topic: 'globe', say }) })
+    expect((await read(await post({ question: 'How bad is the flood in Houston now?', dataset: ICE }))).answer).toBe(`${say} ${CANT_SEE} ${LIVE}`)
   })
 
   it('points to the dataset’s notice when it drops a made-up color', async () => {

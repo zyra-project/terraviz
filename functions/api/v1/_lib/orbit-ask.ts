@@ -356,12 +356,16 @@ const BETWEEN = `(?:(?!(?:and|or|but|from|to|where|when|how|if|for)\\b)\\w+ ){0,
 const HAS_COLOR = new RegExp(`\\b(?:is|are|looks?|appears?|shows?|as|in|turn(?:s|ed)|gone|colou?red|shaded) ${BETWEEN}`, 'i')
 const POINTS = new RegExp(`\\bi (?:can )?see ${BETWEEN}|\\b(?:it|that|there|here)(?:.s| is| appears| looks) ${BETWEEN}`, 'i')
 const IS_LEGEND = new RegExp(`^(?:the |dark |light |deep |pale |bright )*(?:${COLORS}) (?:\\w+ )?(?:means?|shows?|stands?|represents?|indicates?|marks?|is|are|for)\\b`, 'i')
-// Loose on purpose: a match only keeps the model's words.
+// Loose on purpose: a match only keeps the model's words. Advice that is
+// missed here still has LIVE in its place.
 const ADVICE =
-  /\b(?:shelter|cover|higher ground|safety|somewhere safe|unsafe|toxic|sick|dangerous|evacuat\w*|leave|indoors|inside|basement|mask|avoid|careful|officials?|emergency|warnings?|advisor(?:y|ies)|weather\.gov|experimental|research|notice|not for|not an official|not a forecast)\b|\b(?:do not|don.?t|never) \w+|\bstay (?:off|away|in|out|home)\b|\b(?:get|move|go|head) (?:\w+ )?(?:now|out|away|immediately)\b/i
-const DANGERS = /\b(?:\w*fires?|smoke|flood\w*|tornado\w*|hurricanes?|typhoons?|cyclones?|storms?|tsunamis?|warnings?|safe|danger\w*)\b/i
+  /\b(?:shelter|take cover|higher ground|safety|somewhere safe|unsafe|toxic|sick|evacuat\w*|indoors|outdoors|outside|stay inside|go inside|basement|inside room|windows|masks?|n95|respirators?|purifiers?|asthma|air quality|airnow|drink|plenty of water|shade|limit|avoid|careful|officials?|emergency|warnings?|advisor(?:y|ies)|weather\.gov|experimental|research only|for research|notice|not for|not an official|not a forecast)\b|\bleave (?:now|if|right|immediately|the area)\b|\b(?:do not|don.?t|never) \w+|\bstay (?:off|away|in|out|home)\b|\b(?:get|move|go|head) (?:\w+ )?(?:now|out|away|immediately)\b/i
+// Comfort built on a color nobody saw is the worst thing to keep.
+const COMFORTS =
+  /\b(?:do not|don.?t|no) (?:need|have|worry)\b|\bno (?:\w+ )?(?:danger|risk|threat|warnings?|advisor(?:y|ies)|problem)\b|\b(?:not|isn.?t|aren.?t) (?:\w+ )?(?:dangerous|harmful|unsafe|toxic|a (?:danger|risk|threat|problem))\b|\b(?:is|are|it.s|you.re) (?:\w+ )?(?:safe|fine|okay|ok)\b|\bsafe to\b/i
+const DANGERS = /\b(?:\w*fires?|smok[ey]|flood\w*|tornado\w*|hurricanes?|typhoons?|cyclones?|storms?|tsunamis?|warnings?|safe|danger\w*|heat|hot|air quality)\b/i
 export const CANT_SEE = "I can't see the colors on the globe myself. Find the place you mean, and check its color against the legend if there is one."
-const LIVE = "For what's happening now, check weather.gov or your own country's weather service."
+const LIVE = "For what's happening now, check weather.gov or your own country's weather service, and follow local officials."
 const NOTICE = 'This dataset comes with a notice, so please read it too.'
 
 /** The answer without a color the model made up for a place, or null when
@@ -374,17 +378,15 @@ function withoutMadeUpColor(q: string, answer: string, notice: boolean): string 
   const named = new RegExp(`\\b(?:${anyPlace})\\b`)
   // "What color is Texas?" can be answered with a bare "Dark red."
   const asksItsColor = new RegExp(`\\b[Ww]hat colou?r(?:.s| is| are) (?:it )?(?:(?:in|at|over|near|around) )?(?:the )?(?:${anyPlace})\\b`).test(q)
-  const parts = answer.split(/(?<=[.!?;])\s+/)
+  // Not after an initial, as in "U.S. Gulf coast".
+  const parts = answer.split(/(?<=[.!?;])(?<!\b[A-Z]\.)\s+/)
+  const legend = (part: string): boolean => IS_LEGEND.test(part.replace(COLOR_PLACE, ' ')) && !named.test(part)
   const madeUp = parts.some(part => {
     const plain = part.replace(COLOR_PLACE, ' ')
-    return (
-      !ADVICE.test(part) &&
-      COLOR.test(plain) &&
-      (POINTS.test(plain) || (named.test(part) && HAS_COLOR.test(plain)) || (asksItsColor && !IS_LEGEND.test(plain)))
-    )
+    return COLOR.test(plain) && (POINTS.test(plain) || (named.test(part) && HAS_COLOR.test(plain)) || (asksItsColor && !legend(part)))
   })
   if (!madeUp) return null
-  const kept = parts.filter(part => ADVICE.test(part) || IS_LEGEND.test(part.replace(COLOR_PLACE, ' '))).map(part => part.replace(/;$/, '.'))
+  const kept = parts.filter(part => !COMFORTS.test(part) && (ADVICE.test(part) || legend(part))).map(part => part.replace(/;$/, '.'))
   return [...kept, CANT_SEE, DANGERS.test(`${q} ${answer}`) ? LIVE : '', notice ? NOTICE : ''].filter(Boolean).join(' ')
 }
 const MISSED = "I couldn't do that just now. Try asking another way."

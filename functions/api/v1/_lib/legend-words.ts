@@ -91,7 +91,7 @@ export function describeColorScale(raw: string | null | undefined): string | nul
     carried = null
     // Clear is never given a color's name or the reverse, and a narrow
     // class with a step on both sides is the publisher's own.
-    const own = run.name === 'clear' || ((run.start === from || jump(run.start)) && (!next || jump(end)))
+    const own = run.name === 'clear' || ((run.start === from || jump(run.start)) && (!next || jump(end)) && end - run.start > 1)
     if (end - run.start < MIN_RUN && !own) {
       if (next && next.name !== 'clear') {
         hidden += end - run.start
@@ -121,13 +121,17 @@ export function describeColorScale(raw: string | null | undefined): string | nul
     const first = i === 0
     const last = i === runs.length - 1
     if (run.name === 'clear' && first) return `clear: ${lower} ${value(end)}, or no data`
-    const [a, b, c] = [run.start, Math.floor((run.start + end - 1) / 2), last ? 255 : end - 1].map(luma)
-    const darker = a - c > 0.12 && a >= b && b >= c
-    const lighter = c - a > 0.12 && a <= b && b <= c
+    const lumas = Array.from({ length: (last ? 256 : end) - run.start }, (_, k) => luma(run.start + k))
+    const change = lumas.at(-1)! - lumas[0]
+    const middle = lumas[Math.floor(lumas.length / 2)] - lumas[0]
+    // All the way along: a color that is flat after a short fade does not run.
+    const runsOn = Math.abs(change) > 0.12 && middle / change > 0.2 && middle / change < 0.8 && lumas.every((l, k) => k === 0 || (l - lumas[k - 1]) * change >= -0.002)
+    const darker = runsOn && change < 0
+    const lighter = runsOn && change > 0
     // "orange: 73 to 245" alone would say that every orange is the same.
     const shade = run.name !== 'clear' && (darker || lighter) ? ` (${darker === (higher === 'above') ? 'darker' : 'lighter'} is higher)` : ''
     const range =
-      first && last ? `${value(run.start)} to ${value(end)}`
+      first && last ? `${value(run.start)}${readCode(from, scale).clipped ? ` or ${lower}` : ''} to ${value(end)} or ${higher}`
       : last ? `${value(run.start)} and ${higher}`
       : first && readCode(from, scale).clipped ? `${value(end)} and ${lower}`
       : `${value(run.start)} to ${value(end)}`
@@ -135,7 +139,7 @@ export function describeColorScale(raw: string | null | undefined): string | nul
   })
   const notes = [
     runs.slice(1).some(run => !jump(run.start)) ? 'The colors blend, so these numbers are approximate.' : '',
-    runs[0].name === 'clear' ? 'Clear means too little to draw, or no data, so it does not show that a place is safe.'
+    runs[0].name === 'clear' ? 'Clear means nothing is drawn there, or no data, so it does not show that a place is safe.'
     : from > 0 ? 'Places with no data are clear.'
     : 'The lowest color can also mean no data.',
     runs.slice(1).some(run => run.name === 'clear') ? 'Nothing is drawn where a value falls in a clear range.' : '',

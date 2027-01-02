@@ -8,7 +8,7 @@ describe('legendOf', () => {
   const color_scale = JSON.stringify({ vmin: 0, vmax: 10, units: 'm', stops: [{ t: 0, rgba: [0, 0, 255, 255] }, { t: 1, rgba: [0, 0, 255, 255] }] })
 
   it('reads a scale that came as numbers', () => {
-    expect(legendOf({ legend_ref: null, color_scale })).toEqual({ kind: 'text', text: 'What each color means, in m. blue: 0 to 10. The lowest color can also mean no data.' })
+    expect(legendOf({ legend_ref: null, color_scale })).toEqual({ kind: 'text', text: 'What each color means, in m. blue: 0 to 10 or above. The lowest color can also mean no data.' })
   })
 
   it('does not pretend to know a legend that is only a picture', () => {
@@ -27,7 +27,7 @@ describe('describeColorScale', () => {
       vmin: 0, vmax: 100, units: 'dBZ',
       stops: [...step(0, 0.2, [0, 0, 0, 0]), ...step(0.201, 0.5, [0, 255, 0, 255]), ...step(0.501, 0.8, [255, 255, 0, 255]), ...step(0.801, 1, [255, 0, 0, 255])],
     }))
-    expect(text).toBe('What each color means, in dBZ. clear: below 20, or no data. green: 20 to 50. yellow: 50 to 80. red: 80 and above. Clear means too little to draw, or no data, so it does not show that a place is safe.')
+    expect(text).toBe('What each color means, in dBZ. clear: below 20, or no data. green: 20 to 50. yellow: 50 to 80. red: 80 and above. Clear means nothing is drawn there, or no data, so it does not show that a place is safe.')
   })
 
   const blueRed = [...step(0, 0.5, [0, 0, 255, 255]), ...step(0.501, 1, [255, 0, 0, 255])]
@@ -58,10 +58,17 @@ describe('describeColorScale', () => {
       .toContain('purple: 0 to 0.2. blue: 0.2 to 0.3. cyan: 0.3 to 1. green: 1 and above.')
   })
 
+  it('calls no blended code a class, and a flat color no ramp', () => {
+    const blended = describeColorScale(JSON.stringify({ vmin: 0, vmax: 100, stops: [...step(0, 0.3, [0, 0, 255, 255]), ...step(0.304, 1, [255, 255, 0, 255])] }))
+    expect(blended).toMatch(/blue: \S+ to \S+ yellow: /)
+    const flat = [{ t: 0, rgba: [255, 255, 255, 255] }, { t: 0.04, rgba: [255, 0, 0, 255] }, { t: 1, rgba: [255, 0, 0, 255] }]
+    expect(describeColorScale(JSON.stringify({ vmin: 0, vmax: 100, stops: flat }))).toContain('red: 3 and above.')
+  })
+
   it('says which way one color runs', () => {
     const blues = [{ t: 0, rgba: [150, 180, 255, 255] }, { t: 1, rgba: [0, 60, 200, 255] }]
-    expect(describeColorScale(JSON.stringify({ vmin: 0, vmax: 10, stops: blues }))).toContain('blue (darker is higher): 0 to 10.')
-    expect(describeColorScale(JSON.stringify({ vmin: 10, vmax: 0, stops: blues }))).toContain('blue (lighter is higher): 10 to 0.')
+    expect(describeColorScale(JSON.stringify({ vmin: 0, vmax: 10, stops: blues }))).toContain('blue (darker is higher): 0 to 10 or above.')
+    expect(describeColorScale(JSON.stringify({ vmin: 10, vmax: 0, stops: blues }))).toContain('blue (lighter is higher): 10 or above to 0 or below.')
   })
 
   it('follows a scale that falls, and one that is clear in the middle', () => {
