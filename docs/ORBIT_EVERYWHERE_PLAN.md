@@ -114,7 +114,7 @@ label costs nothing. If step 2 shows it refusing real visitors, remove
 it: nothing above depends on it.
 
 **Someone in trouble comes first.** Someone who says they may hurt themselves gets one fixed answer with a
-crisis line, before the limit, the model or the label can get in the way.
+crisis line, before any limit, the model or the label can get in the way.
 A question the model labels `safety` keeps the model's own words and
 moves nothing. When the reply cannot be used, or there is none, a
 question that sounds like danger gets a fixed line to get help, never a

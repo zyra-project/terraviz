@@ -167,8 +167,13 @@ function searchText(ask: OrbitQuestion): string {
   return ask.question.split(' ').length < 5 && previous ? `${ask.question} ${previous}` : ask.question
 }
 
-/** Who is asking, or the refusal. */
-async function identify(request: Request, db: D1Database): Promise<{ place: AskingPlace; cors: Record<string, string> } | Response> {
+/** Who is asking, or the refusal. Somebody over a limit comes back with the
+ *  seconds to wait, not refused yet: their question is still read for
+ *  {@link inCrisis}. */
+async function identify(
+  request: Request,
+  db: D1Database,
+): Promise<{ wait: 0; place: AskingPlace; cors: Record<string, string> } | { wait: number; place: null; cors: Record<string, string> } | Response> {
   const auth = request.headers.get('Authorization')
   const origin = request.headers.get('Origin')
   const ip = request.headers.get('CF-Connecting-IP') ?? 'anon'
@@ -179,7 +184,7 @@ async function identify(request: Request, db: D1Database): Promise<{ place: Aski
   if (wait) {
     // Readable by any page, or a listed one would see only a failed
     // request. It says nothing about the list.
-    return tooMany(wait, origin ? corsFor(origin) : {})
+    return { wait, place: null, cors: origin ? corsFor(origin) : {} }
   }
   let place: AskingPlace | null
   try {
@@ -200,8 +205,8 @@ async function identify(request: Request, db: D1Database): Promise<{ place: Aski
   }
   const cors = auth === null && origin ? corsFor(origin) : {}
   if (!place.enabled) return fail(403, 'place_off', 'Orbit is turned off for this place.', cors)
-  if (auth !== null && keyLimited(place.id)) return tooMany(60, cors)
-  return { place, cors }
+  if (auth !== null && keyLimited(place.id)) return { wait: 60, place: null, cors }
+  return { wait: 0, place, cors }
 }
 
 export const onRequestOptions: PagesFunction<CatalogEnv> = async context => {
@@ -223,9 +228,11 @@ export const onRequestPost: PagesFunction<CatalogEnv> = async context => {
   const who = await identify(request, db)
   if (who instanceof Response) return who
   const { place, cors } = who
-  if (!(await isOrbitEnabled(env))) return orbitDisabledResponse(cors)
+  if (place && !(await isOrbitEnabled(env))) return orbitDisabledResponse(cors)
 
-  const refuse = (status: number, error: string, message: string): Response => respond(status, { error, message }, cors)
+  // A caller over a limit is told that, whatever else is wrong.
+  const refuse = (status: number, error: string, message: string): Response =>
+    place ? respond(status, { error, message }, cors) : tooMany(who.wait, cors)
   if (!/^application\/json\b/i.test(request.headers.get('Content-Type') ?? '')) {
     return refuse(415, 'invalid_request', 'Send the question as application/json.')
   }
@@ -240,10 +247,13 @@ export const onRequestPost: PagesFunction<CatalogEnv> = async context => {
   const parsed = parseQuestion(body)
   if (!parsed.ok) return refuse(400, 'invalid_request', parsed.message)
   const ask = parsed.value
-  // Before anything that can run out.
+  // Before anything that can run out. Past its limits a website is not
+  // looked up, so any page can be sent this: it is fixed words, costs
+  // nothing and says nothing about the list.
   if (inCrisis(ask.question)) {
     return respond(200, { answer: CRISIS, mood: 'solemn', act: null, suggestions: [], fallback: null }, cors)
   }
+  if (!place) return tooMany(who.wait, cors)
   const wait = place.kind === 'key' && ask.visitor ? visitorWait(`${place.id}/${ask.visitor}`) : 0
   if (wait) return tooMany(wait, cors)
 
@@ -275,17 +285,18 @@ export const onRequestPost: PagesFunction<CatalogEnv> = async context => {
     return fallback('unavailable')
   }
 
-  // Until the model says what it cost, what a long one would.
-  let used = ORBIT_ASK_HOLD / 3
+  // Until the model says what it cost, all of the hold: a failed or
+  // unmeasured answer may have cost that much.
+  let used = ORBIT_ASK_HOLD
   let why: 'quota_exhausted' | 'unavailable' = 'unavailable'
   const work = async (): Promise<OrbitReply | null> => {
     let reply: OrbitReply | null = null
     try {
-      // With no search, or nothing from it, matching words keeps Orbit from
-      // saying it has no dataset that the node does have.
+      // With no search, or nothing from it this globe may show, matching
+      // words keeps Orbit from saying it has no dataset that the node does have.
       const hits = await searchDatasets(env, { query: searchText(ask), limit: 8, filters: { peer_id: 'local' } }).catch(() => ({ datasets: [] }))
-      const ids = hits.datasets.length > 0 ? hits.datasets.map(h => h.id) : byWords(FOUND_MAX).map(e => e.row.id)
-      found = showable([ask.offered, ...ids], FOUND_MAX)
+      const searched = showable(hits.datasets.map(h => h.id), FOUND_MAX)
+      found = showable([ask.offered, ...(searched.length > 0 ? searched : byWords(FOUND_MAX)).map(e => e.row.id)], FOUND_MAX)
       const choices: FoundDataset[] = found.map(e => ({ id: e.row.id, title: e.row.title, about: e.row.abstract ?? '' }))
       const on = byId.get(ask.dataset)
       const result = await (ai as unknown as { run(model: string, inputs: Record<string, unknown>): Promise<unknown> }).run(MODEL, {

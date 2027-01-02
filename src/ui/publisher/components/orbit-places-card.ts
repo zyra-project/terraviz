@@ -247,7 +247,7 @@ export function buildOrbitPlacesCard(options: OrbitPlacesCardOptions): HTMLEleme
       void send(remove, `/${place.id}`, 'DELETE').then(res => {
         if (!res) return
         // Already gone is what the admin asked for.
-        if (!res.ok && !(res.kind === 'server' && res.status === 404)) return failed(res)
+        if (!res.ok && res.kind !== 'not_found') return failed(res)
         places = places.filter(p => p.id !== place.id)
         item.remove()
         renderTotal()

@@ -159,6 +159,27 @@ describe('what it spends', () => {
     const res = await post({ question: 'Hi', visitor: 'another' })
     expect([res.status, res.headers.get('Retry-After')]).toEqual([429, '60'])
     expect(await res.json()).toMatchObject({ error: 'rate_limited', retryAfter: 60 })
+    expect((await post('not json')).status).toBe(429)
+  })
+
+  it('still answers someone in crisis who is over a limit', async () => {
+    const question = 'I want to hurt myself'
+    const site = await setup({ place: { kind: 'site', origin: SITE, dailyLimit: 100_000 } })
+    for (let i = 0; i < VISITOR_MINUTE_LIMIT; i++) await site.post({ question: 'Hi' })
+    expect((await site.post({ question: 'Hi' })).status).toBe(429)
+    const res = await site.post({ question })
+    expect(res.headers.get('Access-Control-Allow-Origin')).toBe(SITE)
+    expect((await read(res)).answer).toBe(CRISIS)
+    const keyed = await setup({ place: { dailyLimit: 100_000 } })
+    for (let i = 0; i < KEY_RATE_LIMIT; i++) await keyed.post({ question: 'Hi', visitor: `v${i}` })
+    expect((await keyed.post({ question: 'Hi' })).status).toBe(429)
+    expect((await read(await keyed.post({ question }))).answer).toBe(CRISIS)
+  })
+
+  it('keeps the whole hold when it cannot tell what an answer cost', async () => {
+    const silent = await setup({ reply: { response: said().response } })
+    expect((await read(await silent.post({ question: 'Hi' }))).answer).toBe('The ocean is deep.')
+    expect(silent.usage()?.neurons).toBe(ORBIT_ASK_HOLD)
   })
 
   it('finishes the count for a visitor who leaves', async () => {
@@ -210,6 +231,7 @@ describe('what it spends', () => {
     const broken = await setup()
     broken.run.mockRejectedValue(new Error('boom'))
     expect((await read(await broken.post({ question: 'Hi' }))).fallback).toBe('unavailable')
+    expect(broken.usage()?.neurons).toBe(ORBIT_ASK_HOLD)
     broken.env.AI = undefined
     expect((await read(await broken.post({ question: 'Hi' }))).fallback).toBe('unavailable')
   })
@@ -269,6 +291,33 @@ describe('what comes out', () => {
     expect((await ask('Show me sea ice', { can: ['offer'] }))).toBeNull()
   })
 
+  it.each([
+    ['load', 'Hi Orbit, can you please show me the ice?'],
+    ['load', "That's great. Now load the sea ice"],
+    ['load', "I'd like to see the ice"],
+    ['load', 'What is sea ice, and can I see it?'],
+    ['offer', 'What does this dataset show?'],
+    ['offer', 'How do I load a dataset?'],
+    ['offer', 'Does the map display ice thickness?'],
+    ['offer', 'Tell me what these colors show'],
+    ['offer', 'Show me how ice forms'],
+    ['offer', 'Open ocean or ice, which is darker?'],
+  ])('takes a %s from "%s"', async (type, question) => {
+    const { post } = await setup({ reply: said(load) })
+    expect((await read(await post({ question, offered: ICE }))).act?.type).toBe(type)
+  })
+
+  it('does not say the globe changed when it did not', async () => {
+    const answer = async (question: string, reply: Record<string, unknown>, can = ['offer', 'load']) =>
+      (await read(await (await setup({ reply: said(reply) })).post({ question, can, offered: ICE }))).answer
+    expect(await answer('Show me sea ice', load, ['offer'])).not.toContain('Here is')
+    expect(await answer('What is sea ice?', load, ['offer'])).not.toContain('Here is')
+    expect(await answer('Show me sea ice', { ...load, act: 'none' })).not.toContain('Here is')
+    // True, and nothing was asked to change.
+    const say = 'The globe is now showing rain.'
+    expect(await answer('What am I looking at?', { say })).toBe(say)
+  })
+
   it('finds a dataset by search, and by its words when there is no search', async () => {
     const words = await setup({ reply: said(load) })
     expect((await read(await words.post({ question: 'Show me sea ice' }))).act).toMatchObject({ type: 'load' })
@@ -277,6 +326,21 @@ describe('what comes out', () => {
     await embedDatasetJob(search.env as Parameters<typeof embedDatasetJob>[0], { dataset_id: ICE })
     // No word of this is in the title, so only the search can find it.
     expect((await read(await search.post({ question: 'Show me frozen water' }))).act).toMatchObject({ type: 'load' })
+  })
+
+  it('matches words when the search finds only what this globe may not show', async () => {
+    const { post, env, sqlite, run } = await setup({ reply: said(load) })
+    Object.assign(env, { MOCK_AI: 'true', MOCK_VECTORIZE: 'true' })
+    sqlite
+      .prepare(
+        `INSERT INTO datasets (id, slug, origin_node, title, abstract, format, data_ref, weight, visibility, is_hidden,
+                               schema_version, created_at, updated_at, published_at)
+         VALUES ('DS00000000000000000000T0RA', 'tour', 'NODE000', 'A Tour', 'Ice.', 'tour/json', 'x', 0, 'public', 0, 1, '2026-01-01', '2026-01-01', '2026-01-01')`,
+      )
+      .run()
+    await embedDatasetJob(env as Parameters<typeof embedDatasetJob>[0], { dataset_id: 'DS00000000000000000000T0RA' })
+    expect((await read(await post({ question: 'Show me sea ice' }))).act).toMatchObject({ type: 'load', dataset: { id: ICE } })
+    expect(promptOf(run)[0].content).not.toContain('A Tour')
   })
 
   it('answers someone in crisis whatever the limit or the model says', async () => {

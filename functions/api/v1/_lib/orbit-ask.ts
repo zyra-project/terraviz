@@ -274,12 +274,17 @@ export function historyMessages(ask: OrbitQuestion, found: FoundDataset[]): Arra
 // Whatever the model feels, it isn't cheerful about these.
 const GRAVE =
   /\b(?:die[ds]?|dying|dead(?! (?:sea|zone))|deaths?|deadly|kill(?:s|ed|ing)?|victims?|injur\w+|drown\w*|suicid\w*|hurt (?:myself|me)|emergency|evacuat\w+|take shelter|seek shelter|fatalit\w+|casualt\w+|devastat\w+|destr(?:oyed|uctive|uction)|lost (?:my|their|his|her) \w+)\b/i
-// Words that mean somebody wants to see it now. Without them, or with a
-// "don't", a dataset is offered instead of loaded, so a stray reply does
-// not change a globe other people are watching. They are English, so a
-// request in another language gets an offer, which is one tap more.
-const WANTS =
-  /\b(show(?! (?:me |us )?(?:how|why|when|whether))|load|put|display|play|pull up|bring up|switch to|open|(?:can|could|may) (?:i|we) see|(?:let|like|want)\b.{0,12}\bsee)\b/i
+// A request to see something now, which has to open a sentence or a part
+// of one: "What does this show?" and "How do I load one?" use the same
+// words to ask about it. Without a request, or with a "don't", a dataset
+// is offered instead of loaded, so a stray reply does not change a globe
+// other people are watching. English only, so a request in another
+// language gets an offer, which is one tap more.
+const POLITE = /^(?:(?:hi|hey|hello|orbit|ok|okay|yes|yeah|yep|sure|great|cool|thanks|thank you|well|so|and|then|now|next|please|just|also)\b\W*)+/i
+const REQUEST =
+  /^(?:(?:can|could|would|will) you (?:(?:please|just|now) )*)?(?:show(?! (?:me |us )?(?:how|why|when|whether)\b)|load|put|display|play|pull up|bring up|switch to|open(?! (?:ocean|sea|water)))\b|^(?:can|could|may) (?:i|we) (?:please )?see\b|^(?:let (?:me|us)|let.?s|(?:i|we)(?:.d| would)? (?:really )?(?:like|want|love)(?: you)? to) (?:see|show|load|play|display)\b/i
+const wantsToSee = (question: string): boolean =>
+  question.split(/[.!?;:,\n]+|\b(?:and|then|but)\b/i).some(part => REQUEST.test(part.trim().replace(POLITE, '')))
 // A plain yes is only for the dataset Orbit offered last.
 const YES = /^\W*(yes|yeah|yep|sure|ok|okay|go ahead|do it|please do|please)\b/i
 const NOT = /\b(?:do not|don.?t|never|without|not|stop|no)\b/i
@@ -339,7 +344,7 @@ export function checkReply(text: string | null, ask: OrbitQuestion, found: Found
   const type = ask.can.find(a => a === raw.act)
   if (type === 'load' || type === 'offer') {
     const dataset = found.find(d => d.id === raw.id)
-    const asked = !NOT.test(q) && (WANTS.test(q) || (YES.test(q) && dataset?.id === ask.offered))
+    const asked = !NOT.test(q) && (wantsToSee(q) || (YES.test(q) && dataset?.id === ask.offered))
     if (!dataset) {
       if (type === 'load') missed()
     } else if (type === 'load' && asked) {
@@ -356,6 +361,10 @@ export function checkReply(text: string | null, ask: OrbitQuestion, found: Found
   } else if (type) {
     act = { type }
   }
+  // Nothing will change, so the words may not say it did. Only when a
+  // change was asked for or tried: "the globe is now showing rain" can be
+  // the true answer to a question about it.
+  if (!act && CLAIMS.test(answer) && (wantsToSee(q) || (raw.act !== 'none' && raw.act !== undefined))) missed()
 
   // It nods or shakes its head by the first word a visitor sees, so the
   // two cannot disagree.

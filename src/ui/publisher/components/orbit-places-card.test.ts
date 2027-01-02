@@ -96,6 +96,13 @@ describe('buildOrbitPlacesCard', () => {
     expect(card.textContent).toContain('No places yet')
   })
 
+  it('takes a place another admin already removed off the list', async () => {
+    const { card, button } = setup([PLACE], () => ({ status: 404, body: { error: 'not_found' } }))
+    button('Remove').click()
+    await until(() => card.querySelector('li') === null, 'the row to go')
+    expect(card.textContent).toContain('No places yet')
+  })
+
   it('keeps a key nobody has saved when another is made', async () => {
     let n = 0
     const { card } = setup([PLACE, { ...PLACE, id: 'P2', name: 'Helix' }], () => ({ status: 200, body: { place: PLACE, key: `tvo_${++n}` } }))
