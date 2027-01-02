@@ -199,10 +199,10 @@ Two things came out of asking the real model. Written as "0.64 to 1.3:
 yellow", it gave yellow the range after it; written color first, all 11
 color questions were right. And it says what it sees on a globe it cannot
 see ("I see California as gold to yellow"). The prompt has an example
-against that. `checkReply` also replaces an answer that gives a place on
-the map a color, when the question is about that place and named none. That check
-is narrow on purpose, since it throws an answer away, and never touches
-advice to someone in danger. It reads English only and knows a place by
+against that. `checkReply` also drops a sentence that gives a place on
+the map a color, when the question is about that place and named none. It
+keeps the rest, which may be advice to someone in danger or the legend
+itself, and adds that it can't see the globe. It reads English only and knows a place by
 its capital letter, so a made-up color can still get through ("what color
 is texas"), and so can a made-up value with no color in it ("warmest in
 the Pacific, about 90 degrees").

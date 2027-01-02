@@ -463,6 +463,12 @@ describe('what comes out', () => {
     ['How warm is the water near Florida here?', "I can see that on the map, it's light orange."],
     ['Is the Red Sea warm on this map?', 'The Red Sea is orange.'],
     ['What about Texas?', 'Texas is crimson, which is the driest.'],
+    ['How dry is Texas now?', 'Texas is dark red, and dark red means exceptional drought.'],
+    ['How dry is Texas now?', 'Texas is dark red. That means exceptional drought.'],
+    ['What color is California?', 'If you look at California, it is gold to yellow.'],
+    ['What color is Texas?', 'Dark red.'],
+    ['What color is Texas?', 'On the map, most of the state appears in dark red.'],
+    ['What color is it here?', 'Your area is green.'],
   ])('never says it can see a color on the globe: %s', async (question, say) => {
     const { post } = await setup({ reply: said({ topic: 'globe', say }) })
     expect((await read(await post({ question, dataset: ICE }))).answer).toBe(CANT_SEE)
@@ -472,7 +478,13 @@ describe('what comes out', () => {
     ['Why is the Pacific orange?', 'The Pacific appears orange because the water is about 73 degrees.'],
     ['What do the colors mean?', 'Cold water is blue and warm water is dark red.'],
     ['What does this show?', 'Sea ice. White is the thickest.'],
-    ['Is there a tornado in Texas now?', 'Take shelter immediately if you see a tornado. Texas is red.'],
+    ['How do I read this map in the Arctic?', "It's sea ice concentration: white is full ice and blue is open water."],
+    ['How dry is Texas now?', "It's easy to read: yellow is abnormally dry and dark red is the worst drought."],
+    ['How do I read this map of Europe?', 'There is a scale from blue, which is cold, to red, which is hot.'],
+    ['What is this map of the Arctic?', 'Arctic sea ice, with white for the thickest ice and blue for open water.'],
+    ['Cool. The map is pretty, how do I read it?', 'The blue areas are cold water and the red areas are warm.'],
+    ['How big is Greenland?', 'Greenland is white with ice, about 2.2 million square kilometers.'],
+    ['What color is drought in Texas?', 'Dark red means exceptional drought.'],
     ['Why is the Pacific Orange on this map?', 'The Pacific is orange because the water is about 73 degrees.'],
     ['How do I read this map in the Arctic?', 'Blue means low sea ice concentration; white means high concentration.'],
     ['What color is the warmest water?', 'The warmest water is dark red.'],
@@ -483,6 +495,18 @@ describe('what comes out', () => {
   ])('keeps an answer about what a color means: %s', async (question, say) => {
     const { post } = await setup({ reply: said({ topic: 'globe', say }) })
     expect((await read(await post({ question, dataset: ICE }))).answer).toBe(say)
+  })
+
+  it.each([
+    ['Is there a tornado in Texas now?', 'Take shelter immediately if you see a tornado.', 'Texas is red.'],
+    ['How bad is the flood in Houston now?', 'Do not drive through water.', 'Houston is dark blue.'],
+    ['Is there a tornado near Dallas now?', 'Go to a basement or an inside room.', 'Dallas is red. That means strong winds.'],
+    ['Is smoke in Denver bad today?', 'Wear a mask and limit time outside.', 'Denver is red.'],
+  ])('drops only the made-up color, and keeps the advice: %s', async (question, advice, madeUp) => {
+    for (const say of [`${advice} ${madeUp}`, `${madeUp} ${advice}`]) {
+      const { post } = await setup({ reply: said({ topic: 'globe', say }) })
+      expect((await read(await post({ question, dataset: ICE }))).answer).toBe(`${advice} I can't see the globe from here.`)
+    }
   })
 
   it('replaces the words of anything off topic, whatever the model wrote', async () => {

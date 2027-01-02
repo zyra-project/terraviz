@@ -325,31 +325,50 @@ const CLAIMS =
 // The model cannot see the globe, and told not to, it still says "I see
 // California as gold to yellow". So when a question is about a place on
 // the map and the visitor named no color, a sentence that gives the place
-// one is made up. Narrow on purpose, as it throws the answer away: a place
-// is a word with a capital, or "here", and "blue means low ice" is the
-// legend and stays. English only, like the checks above.
+// one is made up. Only that sentence goes, with any that leans on it: the
+// rest may be advice to somebody in danger, or the legend ("blue means low
+// ice"). A place is a word with a capital, or "here". English only, like
+// the checks above.
 const COLORS =
   'black|white|gr[ae]y|red|orange|yellow|green|cyan|teal|blue|purple|violet|magenta|pink|brown|gold|tan|crimson|maroon|lavender|lime|navy|olive|salmon|peach|cream|mint'
 const COLOR = new RegExp(`\\b(?:${COLORS})\\b`, 'i')
 const COLOR_PLACE = new RegExp(`\\b(?:${COLORS}) (?:sea|river|nile|mountains?|hills|ridge|coast|bay|lake|desert|county)\\b`, 'gi')
-const PLACES = /(?<=\s)(?!Orbit\b|Earth\b|NOAA\b)[A-Z][a-z]{2,}/g
-const READS_MAP = /\bwhat colou?r\b|\bhow (?!do|does|did|can|come|many)\w+ (?:is|are)\b|\b(?:map|globe|here|now|today|currently|what about)\b/i
+const PLACES = /(?<=\s)(?!(?:Orbit|Earth|NOAA|The|This|That|These|What|How|Why|Where|When|Are|Can|Does|And|But)\b)[A-Z][a-z]{2,}/g
+const WHAT_COLOR = /\bwhat colou?r\b/i
+const READS_MAP = /\bwhat colou?r\b|\bhow (?!do|does|did|can|come|many|big|large|tall|high|deep|long|old|far)\w+ (?:is|are)\b|\b(?:map|globe|here|now|today|currently|what about)\b/i
 const ASKS_COLORS = /\bcolou?rs\b|\blegend\b/i
 const SAYS_BLIND = /\b(?:can.?t|cannot) (?:\w+ )?(?:see|tell)\b/i
-const IS_LEGEND = new RegExp(`\\b(?:${COLORS}) (?:means?|shows?|stands?|represents?|indicates?|marks?)\\b|\\b(?:look|find|match|check|compare)\\b`, 'i')
-const POINTS = /\bi (?:can )?see\b|\b(?:it|that|there|here)(?:.s| is| appears| looks)\b/i
-// What to do in danger, in more ways than ADVISES: here a match only keeps
-// the model's words, so a loose one does no harm.
-const KEEPS_SAFE =
-  /\b(?:take|seek|find|get to) (?:cover|shelter|safety)\b|\b(?:higher|high|safe) (?:ground|place)\b|\b(?:get|stay|go|move|leave|head) (?:\w+ )?(?:now|out|away|inside|indoors|immediately|right away)\b|\bevacuat|\b(?:get|call for) help\b|\bofficials\b/i
+// Words that may stand between "is" and its color: "is very dark purple",
+// but not "is cold and red is warm".
+const BETWEEN = `(?:(?!(?:and|or|but|from|to|where|when|how|if|for)\\b)\\w+ ){0,3}(?:${COLORS})\\b`
+const HAS_COLOR = new RegExp(`\\b(?:is|are|looks?|appears?|shows?|as|in|turned) ${BETWEEN}`, 'i')
+const POINTS = new RegExp(`\\bi (?:can )?see ${BETWEEN}|\\b(?:it|that|there|here)(?:.s| is| appears| looks) ${BETWEEN}`, 'i')
+const IS_LEGEND = new RegExp(`^(?:the |dark |light |deep |pale |bright )*(?:${COLORS}) (?:\\w+ )?(?:means?|shows?|stands?|represents?|indicates?|marks?|is|are|for)\\b`, 'i')
+const LEANS = /^(?:that|this|it|so|which)\b/i
 export const CANT_SEE = "I can't see the globe from here. Find the place you mean, and check its color against the legend if there is one."
-const madeUpColor = (q: string, answer: string): boolean => {
+const BLIND = "I can't see the globe from here."
+
+/** The answer without a color the model made up for a place, or null when
+ *  it made up none. */
+function withoutMadeUpColor(q: string, answer: string): string | null {
   const places = q.match(PLACES) ?? []
-  if (places.length === 0 && !/\bhere\b/i.test(q)) return false
-  if (!READS_MAP.test(q) || COLOR.test(q.replace(COLOR_PLACE, ' ')) || ASKS_COLORS.test(q) || SAYS_BLIND.test(answer)) return false
-  return answer
-    .split(/(?<=[.!?;])\s+/)
-    .some(part => COLOR.test(part.replace(COLOR_PLACE, ' ')) && !IS_LEGEND.test(part) && (POINTS.test(part) || places.some(place => part.includes(place))))
+  if (places.length === 0 && !/\bhere\b/i.test(q)) return null
+  if (!READS_MAP.test(q) || COLOR.test(q.replace(COLOR_PLACE, ' ')) || ASKS_COLORS.test(q) || SAYS_BLIND.test(answer)) return null
+  const named = places.length > 0 ? new RegExp(`\\b(?:${places.join('|')})\\b`) : null
+  const kept: string[] = []
+  let dropped = false
+  let after = false
+  for (const part of answer.split(/(?<=[.!?;])\s+/)) {
+    const plain = part.replace(COLOR_PLACE, ' ')
+    const madeUp =
+      COLOR.test(plain) &&
+      (POINTS.test(plain) || (named?.test(part) === true && HAS_COLOR.test(plain)) || (WHAT_COLOR.test(q) && !IS_LEGEND.test(plain)))
+    after = madeUp || (after && LEANS.test(part))
+    if (after) dropped = true
+    else kept.push(part)
+  }
+  if (!dropped) return null
+  return kept.length > 0 ? `${kept.join(' ').replace(/;$/, '.')} ${BLIND}` : CANT_SEE
 }
 const MISSED = "I couldn't do that just now. Try asking another way."
 
@@ -427,10 +446,13 @@ export function checkReply(text: string | null, ask: OrbitQuestion, found: Found
   // the true answer to a question about it.
   if (!act && CLAIMS.test(answer) && (wantsToSee(q) || (raw.act !== 'none' && raw.act !== undefined))) missed()
 
-  // Never in place of advice to somebody who may be in danger.
-  if (ask.dataset && !act && raw.topic === 'globe' && !inDanger(q) && !ADVISES.test(answer) && !KEEPS_SAFE.test(answer) && madeUpColor(q, answer)) {
-    answer = CANT_SEE
-    if (!grave) mood = 'unsure'
+  // Left alone when somebody may be in danger.
+  if (ask.dataset && !act && raw.topic === 'globe' && !inDanger(q) && !ADVISES.test(answer)) {
+    const honest = withoutMadeUpColor(q, answer)
+    if (honest !== null) {
+      answer = honest
+      if (!grave) mood = 'unsure'
+    }
   }
 
   // It nods or shakes its head by the first word a visitor sees, so the
