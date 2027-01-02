@@ -160,15 +160,13 @@ export function readCurrentTime(): string | null {
 }
 
 /**
- * A data URL that carries an image the node's chat route accepts: a
+ * A data URL that carries an image an AI can be sent: a
  * raster type, base64, and at least one byte. A 0×0 canvas gives
- * `data:,` and an empty blob `data:image/png;base64,`; the route
+ * `data:,` and an empty blob `data:image/png;base64,`; an AI
  * refuses either, which would cost the whole turn, so they are left
  * off and the turn goes ahead without an image.
  */
 export function isImageDataUrl(url: string | null | undefined): url is string {
-  // The chat route's own rule (`IMAGE_DATA_URL_RE` in
-  // functions/api/chat/completions.ts), so nothing this accepts is refused there.
   return !!url && /^data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/]+=*$/.test(url)
 }
 

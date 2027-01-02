@@ -1762,8 +1762,11 @@ Written down so these don't get re-proposed in six months.
   also be a product with no users and permanent maintenance. No.
 - **Rebuilding the catalog in LSL.** Option A is read-only. In-world
   objects display TerraViz state; nothing in-world writes back.
-- **An in-world Orbit chatbot driven by scripts, through today's chat
-  endpoint.** The first version gave the reason as "Orbit streams its
+- **An in-world Orbit chatbot driven by scripts, through the site's old
+  chat endpoint.** That endpoint is gone, and
+  [`ORBIT_EVERYWHERE_PLAN.md`](ORBIT_EVERYWHERE_PLAN.md) has the one a
+  script can use with a key. What follows is the reasoning as it stood.
+  The first version gave the reason as "Orbit streams its
   replies and scripts can't consume a stream". That is out of date:
   the endpoint also answers in one reply when asked (`stream: false`,
   `functions/api/chat/completions.ts`). What stands in the way is

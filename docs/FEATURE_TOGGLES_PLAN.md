@@ -12,7 +12,7 @@
 > **Since then:** a ninth key, `orbit` (2026-10), turns off Orbit, the
 > generative-AI docent. Unlike the eight below, it is read by the
 > public SPA at boot so Orbit can be *hidden* rather than degraded, and
-> it gates `/api/chat/completions`, `/api/models` and `/api/voice/*`,
+> it gates `/api/v1/orbit/ask`, `/api/models` and `/api/voice/*`,
 > which the "Never gated" list below predates. See the `orbit` entry in
 > `src/types/node-features.ts` and `functions/api/_lib/orbit-gate.ts`.
 >

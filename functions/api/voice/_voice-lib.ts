@@ -5,10 +5,9 @@
  * Shared helpers for the Orbit voice Pages Functions
  * (`/api/voice/transcribe`, `/api/voice/synthesize`).
  *
- * Mirrors the CORS / origin / rate-limit posture of
- * `functions/api/chat/completions.ts`, and adds the `KILL_VOICE`
+ * Same-origin CORS and a per-address rate limit, plus the `KILL_VOICE`
  * kill switch from the voice plan's §8 decision 4. All voice
- * inference runs on the same Workers AI `AI` binding the chat proxy
+ * inference runs on the same Workers AI `AI` binding Orbit's chat
  * uses — no external key. See docs/ORBIT_VOICE_PLAN.md §3, §7.
  */
 

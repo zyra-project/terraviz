@@ -188,11 +188,11 @@ Some kinds of report are particular to TerraViz:
   proportion to it, or an input that breaks the page for every visitor, is a
   good report.
 - Public endpoints needing no sign-in. Orbit's chat and voice routes
-  (`/api/chat/completions`, `/api/voice/*`) and the feedback routes
+  (`/api/v1/orbit/ask`, `/api/voice/*`) and the feedback routes
   (`/api/feedback`, `/api/general-feedback`) are open because visitors use
   them, and their own rate limits are per isolate. The operator section
   below says how to bound them. A way past their per-request bounds (the
-  request size, the model list, the feedback budget) is a good report.
+  request size, the fixed instructions, the feedback budget) is a good report.
 - Weaknesses that this repository's own docs already record as open. Check the
   relevant plan doc first. A report is still useful if it shows a path or an
   impact the doc does not describe.
@@ -249,7 +249,7 @@ A fix reaches your node only when you sync and redeploy (see
 - **Bound the public AI endpoints.** Orbit is on unless you turn it off under
   Features at **/publish/node-profile**, and its endpoints need no sign-in, so
   anyone can spend your Workers AI allowance through them. A Cloudflare WAF
-  rate-limiting rule on `/api/chat/completions` and `/api/voice/*` limits any
+  rate-limiting rule on `/api/v1/orbit/ask` and `/api/voice/*` limits any
   one source across Cloudflare's network. A ceiling on total spend needs more:
   AI Gateway's rate limiting, or billing notifications. The app's own limits
   count an IPv6 /64 or an IPv4 address as one caller, so kiosks sharing one
