@@ -73,6 +73,7 @@ export function ownLines(own: OwnContext | null): { length: number; style: strin
   if (!own) return { length: 60, style: '', facts: '' }
   const { length, style } = LEVELS[own.level]
   const facts = [
+    "YOU CAN'T SEE the globe or the page. You are only told which dataset is on it, its date and where they are looking. Say that if they ask whether you can see.",
     own.view
       ? `LOOKING AT: the middle of their view is ${degrees(own.view.latitude, 'north', 'south')}, ${degrees(own.view.longitude, 'east', 'west')}, ${own.view.zoom < 3 ? 'with the whole globe in sight' : own.view.zoom < 6 ? 'zoomed in to a region' : 'zoomed in close'}.`
       : '',
@@ -81,6 +82,6 @@ export function ownLines(own: OwnContext | null): { length: number; style: strin
   return {
     length,
     style: `${own.language ? ` The page is in ${own.language}: answer in ${own.language}, unless they write in another language.` : ''}${style}`,
-    facts: facts.length ? `${facts.join('\n')}\n` : '',
+    facts: `${facts.join('\n')}\n`,
   }
 }

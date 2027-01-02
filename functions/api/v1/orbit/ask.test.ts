@@ -629,6 +629,12 @@ describe('this site’s own chat', () => {
     expect((await read(await post(ask, OWN))).act).toBeNull()
   })
 
+  it('reads the middle of the view when they ask about here', async () => {
+    const { post } = await setup({ reply: said({ topic: 'globe', act: 'measure', how: 'here', name: '', say: 'Yes.' }) })
+    const got = await read(await post({ question: 'Is there smoke here?', dataset: ICE, can: ['measure'], view: { latitude: 39, longitude: -105, zoom: 4 } }, OWN))
+    expect(got.act).toEqual({ type: 'measure', how: 'here', name: '', latitude: 39, longitude: -105 })
+  })
+
   it('never passes on a value the model wrote beside a reading', async () => {
     const { post } = await setup({ reply: said({ topic: 'globe', act: 'measure', how: 'highest', name: '', say: 'It is 512 in Kansas.' }) })
     const got = await read(await post({ question: 'Where is it worst?', dataset: ICE, can: ['measure'] }, OWN))
