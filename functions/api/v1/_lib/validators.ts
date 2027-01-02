@@ -83,6 +83,10 @@ export interface DatasetDraftBody {
   data_ref?: string
   thumbnail_ref?: string
   legend_ref?: string
+  /** What the legend picture says, in words (migration 0066). Null
+   *  clears it. Left out while `legend_ref` changes, it is cleared too:
+   *  it described the picture that was replaced. */
+  legend_description?: string | null
   caption_ref?: string
   /** Fourth auxiliary-asset URL: the color ramp used for
    * interactive probing. Same shape rules as the other `_ref`
@@ -184,6 +188,10 @@ export interface DatasetDraftBody {
   data_notice_id?: string | null
 }
 
+/** The longest `legend_description`. Orbit reads it whole, and a screen
+ *  reader says all of it. The form's own limit is the same. */
+export const LEGEND_DESCRIPTION_MAX = 700
+
 /**
  * Every field a dataset draft body can carry. A key not listed here is
  * ignored by create and update, so the update's audit row records
@@ -193,7 +201,7 @@ export interface DatasetDraftBody {
  */
 export const DATASET_DRAFT_FIELDS = [
   'title', 'slug', 'abstract', 'organization', 'format', 'data_ref',
-  'thumbnail_ref', 'legend_ref', 'caption_ref', 'color_table_ref',
+  'thumbnail_ref', 'legend_ref', 'legend_description', 'caption_ref', 'color_table_ref',
   'probing_info', 'bounding_box', 'bbox_provenance', 'bbox_evidence',
   'temporal_semantics', 'temporal_evidence', 'resource_kind',
   'celestial_body', 'radius_mi', 'lon_origin', 'is_flipped_in_y',
@@ -1054,6 +1062,7 @@ export function validateDraftCreate(body: DatasetDraftBody): ValidationError[] {
   validateOptionalString('color_table_ref', body.color_table_ref, 1024, errors)
   validateAssetRef('thumbnail_ref', body.thumbnail_ref, errors)
   validateAssetRef('legend_ref', body.legend_ref, errors)
+  validateOptionalString('legend_description', body.legend_description, LEGEND_DESCRIPTION_MAX, errors)
   validateAssetRef('caption_ref', body.caption_ref, errors)
   validateAssetRef('color_table_ref', body.color_table_ref, errors)
   validateJsonStringField('probing_info', body.probing_info, 4096, errors)
@@ -1110,6 +1119,7 @@ export function validateDraftUpdate(body: DatasetDraftBody): ValidationError[] {
   validateOptionalString('color_table_ref', body.color_table_ref, 1024, errors)
   validateAssetRef('thumbnail_ref', body.thumbnail_ref, errors)
   validateAssetRef('legend_ref', body.legend_ref, errors)
+  validateOptionalString('legend_description', body.legend_description, LEGEND_DESCRIPTION_MAX, errors)
   validateAssetRef('caption_ref', body.caption_ref, errors)
   validateAssetRef('color_table_ref', body.color_table_ref, errors)
   validateJsonStringField('probing_info', body.probing_info, 4096, errors)

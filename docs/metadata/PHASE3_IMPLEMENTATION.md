@@ -88,7 +88,8 @@ parents cannot expose historical Items, even with a warm cache. Saved Item title
 represented time, geometry and primary assets remain fixed. Collections use live
 titles/descriptions/keywords/links; rights, licence, organization, developer and
 citation corrections apply to both Collection and historical Item projections
-immediately. Original snapshots remain unchanged in D1 for audit. Corrected
+immediately, as does a new legend description while the dataset still has the
+same legend. Original snapshots remain unchanged in D1 for audit. Corrected
 licensing must still pass readiness and asset validation before publication.
 Collections combine the included Items' extents with conservative antimeridian
 bounds, not the live row's uncaptured scientific changes. They do not implicitly

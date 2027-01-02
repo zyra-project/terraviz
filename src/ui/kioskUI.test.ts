@@ -113,6 +113,9 @@ describe('mountKiosk', () => {
     const legend = q('.kiosk-legend-image') as HTMLImageElement
     expect(legend.src).toBe('https://node.example/legend.png')
     expect(legend.alt).toBe(t('kiosk.legendAlt', { title: 'Sea Surface Temperature' }))
+    screen.show({ kind: 'dataset', dataset: dataset({ legend: { kind: 'image', url: 'https://node.example/legend.png', description: 'Red: 5.' } }) })
+    expect((q('.kiosk-legend-image') as HTMLImageElement).alt).toBe(t('kiosk.legendAlt', { title: 'Sea Surface Temperature' }) + '. Red: 5.')
+    screen.show({ kind: 'dataset', dataset: dataset({ licenseText: 'Use freely' }) })
     expect(q('.kiosk-credit').textContent).toBe(t('kiosk.credit') + 'NOAA')
     expect(q('.kiosk-license').textContent).toBe(t('kiosk.license') + 'CC-BY-4.0 · Use freely')
     expect(document.title).toBe(t('kiosk.pageTitleDataset', { title: 'Sea Surface Temperature' }))

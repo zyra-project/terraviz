@@ -84,7 +84,7 @@ export class KioskDataError extends Error {
 
 /** A dataset's legend: its own image, or a colour bar drawn from its
  *  colour scale (a data-encoded dataset has no image to show). */
-export type KioskLegend = { kind: 'image'; url: string } | { kind: 'scale'; scale: DisplayColorScale }
+export type KioskLegend = { kind: 'image'; url: string; description?: string } | { kind: 'scale'; scale: DisplayColorScale }
 
 export interface KioskDataset {
   id: string
@@ -324,7 +324,7 @@ export function kioskDatasetFrom(card: Record<string, unknown>, record: Record<s
   const legend: KioskLegend | null = scale
     ? { kind: 'scale', scale: toDisplayUnits(scale) }
     : legendImage
-      ? { kind: 'image', url: legendImage }
+      ? { kind: 'image', url: legendImage, ...(typeof record.legendDescription === 'string' && record.legendDescription.trim() ? { description: record.legendDescription.trim() } : {}) }
       : null
   const frames = isRecord(record.frames) ? record.frames.count : undefined
   const length = card.exactDuration

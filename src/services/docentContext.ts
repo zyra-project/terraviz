@@ -90,9 +90,9 @@ export function buildCurrentDatasetContext(
 
   // §A6. The exact scale, where the row carries one.
   //
-  // `Legend:` above it is a best-effort transcription of the legend
-  // *image* by a background vision call — useful prose, and not
-  // something to state a range from. This is the publisher's own
+  // `Legend:` above it is the publisher's words for the picture, or else
+  // a best-effort transcription of it by a background vision call —
+  // useful prose, and not something to state a range from. This is the publisher's own
   // numbers, so a question like "what does the scale go up to?" has an
   // answer that does not depend on a model having read a picture
   // correctly. Emitted for any data-encoded row, independent of whether

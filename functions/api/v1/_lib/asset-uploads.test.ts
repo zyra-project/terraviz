@@ -22,6 +22,7 @@ import { freshMigratedDb } from '../../../../scripts/lib/catalog-migrations'
 import { asD1 } from './test-helpers'
 import {
   abandonTranscoding,
+  applyAssetAndMarkCompleted,
   applyAssetToDataset,
   clearTranscoding,
   revertTranscodingStamp,
@@ -707,6 +708,19 @@ describe('asset source provenance invalidation', () => {
     const db = setup()
     await applyAssetToDataset(db.d1, id, { ...db.upload, kind: 'legend' }, HAPPY_DIGEST, now)
     expect(db.read()).toMatchObject(annotations)
+  })
+
+  it('drops the legend’s description for another picture, and keeps it for the first one or the same file', async () => {
+    const words = (db: ReturnType<typeof setup>) => (db.read() as { legend_description: string | null }).legend_description
+    // The third: this file, then another by PATCH with words of its own,
+    // then this file again. The stored digest still matches it.
+    for (const [ref, digest, left] of [['', null, 'Red: 5.'], ['r2:new-source', HAPPY_DIGEST, 'Red: 5.'], ['https://x.example/b.png', HAPPY_DIGEST, null], ['r2:old', null, null]] as const) {
+      const db = setup()
+      db.sqlite.prepare("UPDATE datasets SET legend_description = 'Red: 5.', legend_ref = ?, auxiliary_digests = ? WHERE id = ?").run(ref || null, digest ? JSON.stringify({ legend: digest }) : null, id)
+      await insertAssetUpload(db.d1, { ...db.upload, kind: 'legend' } as Parameters<typeof insertAssetUpload>[1])
+      await applyAssetAndMarkCompleted(db.d1, id, { ...db.upload, kind: 'legend' }, HAPPY_DIGEST, now, undefined, true)
+      expect(words(db)).toBe(left)
+    }
   })
 
   it('does not invalidate evidence when a stale transcode stamp is rejected', async () => {

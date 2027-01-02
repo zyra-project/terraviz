@@ -4,7 +4,7 @@
 import { parseColorScale } from '../../../../src/types/color-scale'
 import { evaluateMetadataReadiness, evaluateTemporal, isSafeLicenseUrl } from './metadata-readiness'
 import type { StacDatasetReadModel, StacNodeContext } from './stac-read-model'
-import { applyStacPolicy, approvedStacSelection, stacPlainText, stacVocabularyReferences, type StacSchemaValidator } from './stac-policy'
+import { applyStacPolicy, approvedStacSelection, stacLiteralText, stacPlainText, stacVocabularyReferences, type StacSchemaValidator } from './stac-policy'
 import { STAC_VERSION, type StacAsset, type StacCatalog, type StacCollection, type StacDocument, type StacItem, type StacLink, type StacProvider, type StacSpatial, type StacTemporal } from './stac-types'
 
 export const TERRAVIZ_SCHEMA = 'https://terraviz.zyra-project.org/schema/stac/terraviz/v1.0.0/schema.json'
@@ -221,7 +221,11 @@ export function buildStacProduct(model: StacDatasetReadModel, node: StacNodeCont
     const validType = resolved && (key === 'captions' ? ['text/vtt', 'application/x-subrip'].includes(resolved.type)
       : key === 'color-table' ? ['application/json', 'text/plain'].includes(resolved.type) || resolved.type.startsWith('image/')
         : ['image/png', 'image/jpeg', 'image/webp', 'image/svg+xml'].includes(resolved.type))
-    if (resolved && validType) assets[key] = assetFrom(resolved, [...roles])
+    if (resolved && validType) {
+      assets[key] = assetFrom(resolved, [...roles])
+      const words = key === 'legend' ? stacLiteralText(row.legend_description ?? '') : ''
+      if (words) assets[key].description = words
+    }
     else reasons.push(`${key}_asset_unresolved`)
   }
   for (const rendition of [...model.renditions].sort((first, second) => first.rendition_id < second.rendition_id ? -1 : 1)) {

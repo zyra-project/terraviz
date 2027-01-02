@@ -943,7 +943,7 @@ let legendModalOpener: HTMLElement | null = null
  * in rather than read from `document.activeElement`, because a mouse
  * click does not focus a button in Safari or in Firefox on macOS.
  */
-export function openLegendModal(src: string, title: string, opener: HTMLElement): void {
+export function openLegendModal(src: string, title: string, opener: HTMLElement, description?: string): void {
   let overlay = document.getElementById('legend-modal-overlay')
   if (!overlay) {
     overlay = document.createElement('div')
@@ -952,7 +952,7 @@ export function openLegendModal(src: string, title: string, opener: HTMLElement)
     overlay.setAttribute('role', 'dialog')
     overlay.setAttribute('aria-modal', 'true')
     overlay.setAttribute('aria-label', 'Legend')
-    overlay.innerHTML = `<img class="legend-modal-img" alt="Legend"><button class="legend-modal-close" aria-label="Close legend">&times;</button>`
+    overlay.innerHTML = `<img class="legend-modal-img" alt="Legend"><p class="legend-modal-text" tabindex="0" dir="auto"></p><button class="legend-modal-close" aria-label="Close legend">&times;</button>`
     const closeModal = () => {
       overlay!.classList.add('hidden')
       const target = legendModalOpener
@@ -966,6 +966,9 @@ export function openLegendModal(src: string, title: string, opener: HTMLElement)
       closeModal()
     })
     overlay.addEventListener('click', closeModal)
+    // The words can be selected without closing the picture, and take
+    // focus so that arrow keys can scroll to the end of long ones.
+    overlay.querySelector('.legend-modal-text')!.addEventListener('click', e => e.stopPropagation())
     // Opening moves focus to the close button, so a key held on the
     // opener repeats onto it. A native button clicks on each repeated
     // Enter, and each click closes the modal and returns focus to the
@@ -987,6 +990,11 @@ export function openLegendModal(src: string, title: string, opener: HTMLElement)
   const img = overlay.querySelector('img')!
   img.src = src
   img.alt = `${title} legend`
+  // The publisher's words, where there are some, under the picture:
+  // everyone can read them there, and a screen reader a line at a time.
+  const words = overlay.querySelector<HTMLElement>('.legend-modal-text')!
+  words.textContent = description ?? ''
+  words.hidden = !description
   overlay.setAttribute('aria-label', `${title} legend`)
   overlay.classList.remove('hidden')
   // Move focus into the modal
@@ -1202,7 +1210,7 @@ export function displayDatasetInfo(
   // Wire up legend thumbnail to open modal
   const legendThumb = infoBody.querySelector('.info-legend-thumb') as HTMLElement | null
   if (legendThumb && legendLink) {
-    const open = () => openLegendModal(legendLink, dataset.title, legendThumb)
+    const open = () => openLegendModal(legendLink, dataset.title, legendThumb, dataset.legendDescription)
     legendThumb.addEventListener('click', open)
     legendThumb.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' || e.key === ' ') {

@@ -82,6 +82,7 @@ interface DatasetRow {
   title?: string
   thumbnail_ref: string | null
   legend_ref: string | null
+  legend_description?: string | null
   caption_ref: string | null
   color_table_ref: string | null
 }
@@ -253,6 +254,16 @@ async function rollbackOneAsset(
     return result
   }
   ctx.stdout.write(`[${datasetId}] ${assetType} ✓ ${column} → ${toUrl}\n`)
+
+  // The node cleared the words with the picture. They may not fit the one
+  // that is back (`--to-url`, or a legend replaced since the snapshot), so
+  // a person decides, and has them here.
+  if (assetType === 'legend' && row.legend_description) {
+    ctx.stdout.write(
+      `[${datasetId}] legend ! its description was cleared. If it fits this picture, set legend_description again to:\n` +
+        `  ${row.legend_description.replace(/\s+/g, ' ')}\n`,
+    )
+  }
 
   // Stage 3 — delete the R2 object (cleanup; non-fatal).
   if (!r2Config.endpoint || !r2Config.accessKeyId || !r2Config.secretAccessKey) {

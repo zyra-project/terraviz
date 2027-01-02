@@ -828,10 +828,13 @@ export async function applyAssetAndMarkCompleted(
   verifiedDigest: string,
   now: string,
   audit?: DatasetWriteAudit,
+  /** Whether the row has the `legend_description` column (0066). Not
+   *  whether it holds words: some may be saved while the upload is read. */
+  hasLegendDescription = false,
 ): Promise<{ applied: boolean }> {
   const results = await withDataNotices(async withNotices => {
     const statements = [
-      buildApplyAssetStatement(db, datasetId, upload, verifiedDigest, now, { onlyWhilePending: true }),
+      buildApplyAssetStatement(db, datasetId, upload, verifiedDigest, now, { onlyWhilePending: true, hasLegendDescription }),
       db
         .prepare(
           `UPDATE asset_uploads
@@ -1450,7 +1453,7 @@ function buildApplyAssetStatement(
   upload: AssetUploadRow,
   verifiedDigest: string,
   now: string,
-  options: { onlyWhilePending?: boolean } = {},
+  options: { onlyWhilePending?: boolean; hasLegendDescription?: boolean } = {},
 ): D1PreparedStatement {
   // With `onlyWhilePending` the row is written only while the upload is
   // still pending, read in the same statement: a duplicate /complete
@@ -1501,15 +1504,22 @@ function buildApplyAssetStatement(
   // template-interpolating them into the SQL is safe.
   const refColumn = AUX_REF_COLUMN[upload.kind]
   const jsonPath = `$.${AUX_DIGEST_KEY[upload.kind]}`
+  // A new legend picture drops the words written for the old one (0066).
+  // A row's first picture keeps them: they were sent ahead of it. So does
+  // the same file again, which has the same ref, because an upload's key
+  // holds its digest. `auxiliary_digests` can't say so: a PATCH of
+  // `legend_ref` leaves the old picture's digest there.
+  const legendWords = options.hasLegendDescription && upload.kind === 'legend'
   return db
     .prepare(
       `UPDATE datasets
          SET ${refColumn} = ?,
              auxiliary_digests = json_set(COALESCE(auxiliary_digests, '{}'), '${jsonPath}', ?),
+             ${legendWords ? `legend_description = CASE WHEN COALESCE(legend_ref, '') IN ('', ?) THEN legend_description END,` : ''}
              updated_at = ?
        WHERE id = ?${pending}`,
     )
-    .bind(upload.target_ref, verifiedDigest, now, datasetId, ...pendingBinds)
+    .bind(upload.target_ref, verifiedDigest, ...(legendWords ? [upload.target_ref] : []), now, datasetId, ...pendingBinds)
 }
 
 /** Trusted upload boundary: invalidate source-bound facts atomically when

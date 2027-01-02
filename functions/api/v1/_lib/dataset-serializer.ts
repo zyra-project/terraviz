@@ -56,6 +56,10 @@ export interface WireDataset {
   abstractTxt?: string
   thumbnailLink?: string
   legendLink?: string
+  /** What the legend picture says, in its publisher's words: plain text, never
+   *  markup. Omitted when nobody has written one, and when the row has no
+   *  legend a reader could be shown. */
+  legendDescription?: string
   closedCaptionLink?: string
   /** Color-ramp image used by interactive probing, resolved from the
    * catalog's `color_table_ref`. Distinct from `legendLink` in ~2 of
@@ -633,6 +637,9 @@ export function serializeDataset(
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     publishedAt: nonNull(row.published_at),
+    // After `createdAt`, as `volume` is: scripts already in Second Life
+    // read the fields before it from the first bytes of the record.
+    legendDescription: httpLink(resolveAsset(row.legend_ref, resolveAssetRef)) ? nonBlank(row.legend_description ?? null) : undefined,
     legacyId: nonNull(row.legacy_id),
     // `probing_info` is JSON-stringified text in D1. Parsing here
     // keeps the wire-side shape friendly for consumers; a malformed

@@ -204,6 +204,7 @@ const ACT_RULES: Record<OrbitActType, string> = {
 
 const LEGENDS: Record<Legend['kind'], (legend: Legend) => string> = {
   text: legend => (legend.kind === 'text' ? oneLine(legend.text, LEGEND_TEXT_MAX) : ''),
+  written: legend => (legend.kind === 'written' ? `the publisher says: "${oneLine(legend.text, LEGEND_TEXT_MAX).replace(/"/g, "'")}"` : ''),
   unread: () => 'you have not read it, so you do not know what its colors mean. It may be shown near the globe.',
   none: () => 'there is none to go by, so you do not know what its colors mean.',
 }
@@ -235,7 +236,7 @@ export function buildPrompt(opts: {
     can.includes('face') ? '"Show me Japan" is act face, lat 36, lon 138.' : '',
     can.includes('load') ? '"Show me sea ice" is act load with the id of a sea ice dataset.' : '',
     current && current.legend.kind !== 'none'
-      ? `"How dry is Texas on this map?" or "What color is Texas?" is act none, and you say: I can't see the colors on the globe myself, but ${current.legend.kind === 'text' ? "find Texas, tell me its color, and I'll tell you what it means" : 'if you see a legend near it, you can match Texas to that'}.`
+      ? `"How dry is Texas on this map?" or "What color is Texas?" is act none, and you say: I can't see the colors on the globe myself, but ${current.legend.kind === 'text' || current.legend.kind === 'written' ? "find Texas, tell me its color, and I'll tell you what it means" : 'if you see a legend near it, you can match Texas to that'}.`
       : '',
     // Without this it gave today's date for the dataset's.
     !current ? ''

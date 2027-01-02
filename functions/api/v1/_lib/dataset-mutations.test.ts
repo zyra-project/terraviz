@@ -129,6 +129,26 @@ describe('metadata provenance persistence and PATCH merge', () => {
     expect(result).toMatchObject({ ok: true, dataset: { title: 'Renamed dataset', bbox_provenance: 'declared_global', bbox_evidence: assertion.bbox_evidence, temporal_semantics: 'represented', temporal_evidence: assertion.temporal_evidence } })
   })
 
+  it('keeps a legend description with its picture', async () => {
+    const { env, id, row } = await create({ ...assertion, legend_ref: 'https://x.example/a.png', legend_description: ' Red: 5. ' })
+    expect(row.legend_description).toBe('Red: 5.')
+    const after = async (patch: Parameters<typeof updateDataset>[3]) => {
+      const result = await updateDataset(env, PUBLISHER, id, patch)
+      if (!result.ok) throw new Error(JSON.stringify(result.errors))
+      return result.dataset?.legend_description
+    }
+    expect(await after({ title: 'Renamed dataset' })).toBe('Red: 5.')
+    expect(await after({ legend_ref: 'https://x.example/a.png' })).toBe('Red: 5.')
+    expect(await after({ legend_ref: 'https://x.example/b.png' })).toBeNull()
+    expect(await after({ legend_ref: 'https://x.example/c.png', legend_description: 'Blue: 6.' })).toBe('Blue: 6.')
+    expect(await after({ legend_description: '  ' })).toBeNull()
+    // Words sent ahead of the first picture are for it.
+    expect(await after({ legend_ref: '', legend_description: 'Green: 7.' })).toBe('Green: 7.')
+    expect(await after({ legend_ref: 'https://x.example/d.png' })).toBe('Green: 7.')
+    expect(await after({ legend_ref: '' })).toBeNull()
+    expect(await updateDataset(env, PUBLISHER, id, { legend_description: 'x'.repeat(701) })).toMatchObject({ ok: false, status: 400 })
+  })
+
   it('allows assertions against existing bounds/time/evidence rather than requiring a full PATCH', async () => {
     const { env, id } = await create({ ...assertion, bbox_provenance: 'unknown', temporal_semantics: 'unknown' })
     const result = await updateDataset(env, PUBLISHER, id, { bbox_provenance: 'measured', temporal_semantics: 'represented' })

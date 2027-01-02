@@ -47,8 +47,13 @@ export function stacPlainText(markdown: string, limit = 600): string {
     if (token.type === 'space' || token.type === 'softbreak' || token.type === 'br') return ' '
     return 'text' in token && typeof token.text === 'string' ? token.text : ''
   }).join(' ')
-  const plain = Array.from(text(marked.lexer(markdown)).replace(/\s+/g, ' ').trim()).slice(0, limit).join('')
-  return plain.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+  return stacLiteralText(Array.from(text(marked.lexer(markdown)).replace(/\s+/g, ' ').trim()).slice(0, limit).join(''))
+}
+
+/** Text that was never markup, kept as written: read as Markdown,
+ *  "> 50 mm" would lose its sign. */
+export function stacLiteralText(text: string): string {
+  return text.replace(/\s+/g, ' ').trim().replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 }
 
 export function applyStacPolicy(

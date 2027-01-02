@@ -62,6 +62,11 @@ const clock = (over: Partial<WebClock> = {}): WebClock => ({ positionS: 0, atUni
 const range = (a: string, b: string) => new RegExp(`^${a}\\s?–\\s?${b}$`)
 
 describe('kioskDatasetFrom', () => {
+  it('keeps the legend’s description with its picture', () => {
+    expect(kioskDatasetFrom(CARD, { ...RECORD, legendDescription: ' Red: 5. ' }, BASE).legend).toEqual({ kind: 'image', url: RECORD.legendLink, description: 'Red: 5.' })
+    expect(kioskDatasetFrom(CARD, { ...RECORD, legendDescription: 5 }, BASE).legend).toEqual({ kind: 'image', url: RECORD.legendLink })
+  })
+
   it('takes the text and images from the record, and the times and length from the card', () => {
     const ds = kioskDatasetFrom(CARD, RECORD, BASE)
     expect(ds).toMatchObject({

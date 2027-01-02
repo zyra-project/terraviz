@@ -685,6 +685,20 @@ describe('displayDatasetInfo', () => {
     expect(document.activeElement).toBe(secondThumb)
   })
 
+  it('shows the publisher’s words under the enlarged legend, when there are some', () => {
+    displayDatasetInfo(makeDataset({ legendLink: '/assets/a.png', legendDescription: 'Red: 5.' }), [], vi.fn())
+    const open = (): string | null => {
+      ;(document.querySelector('.info-legend-thumb') as HTMLElement).click()
+      const words = document.querySelector<HTMLElement>('.legend-modal-text')!
+      words.click()
+      expect(document.getElementById('legend-modal-overlay')!.classList.contains('hidden')).toBe(false)
+      return words.hidden ? null : words.textContent
+    }
+    expect(open()).toBe('Red: 5.')
+    displayDatasetInfo(makeDataset({ legendLink: '/assets/a.png' }), [], vi.fn())
+    expect(open()).toBeNull()
+  })
+
   it('shares one legend modal with the floating legends, each returning focus to its own opener', () => {
     // The floating panel legends (main.ts) open the same overlay. When
     // each module carried its own copy, whichever created the overlay

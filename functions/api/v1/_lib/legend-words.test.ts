@@ -11,6 +11,13 @@ describe('legendOf', () => {
     expect(legendOf({ legend_ref: null, color_scale })).toEqual({ kind: 'text', text: 'What each color means, in m. blue: 0 to 10 or above. The lowest color can also mean no data.' })
   })
 
+  it('takes the publisher’s words for a picture, and the numbers over the words', () => {
+    const legend_description = '1. Yellow: <b 10~39.\n- 5 to 0: blue\n> 50 mm: **red**'
+    expect(legendOf({ legend_ref: 'r2:x.png', legend_description, color_scale: null })).toEqual({ kind: 'written', text: '1. Yellow: <b 10~39. - 5 to 0: blue > 50 mm: **red**' })
+    expect(legendOf({ legend_ref: 'r2:x.png', legend_description, color_scale })).toMatchObject({ kind: 'text' })
+    expect(legendOf({ legend_ref: 'r2:x.png', legend_description: '  ', color_scale: null })).toEqual({ kind: 'unread' })
+  })
+
   it('does not pretend to know a legend that is only a picture', () => {
     expect(legendOf({ legend_ref: 'r2:datasets/X/legend.png', color_scale: null })).toEqual({ kind: 'unread' })
     expect(legendOf({ legend_ref: null, color_scale: '{' })).toEqual({ kind: 'none' })

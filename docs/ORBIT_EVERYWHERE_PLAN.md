@@ -4,8 +4,7 @@
 > and the list of places that may use it. The list starts empty, so
 > nothing changes for anyone until an admin adds a place. Step 2 is live:
 > Meteora asks this node. Step 3 is built for scales that come as
-> numbers and for dates; legends that are pictures need a written
-> description first. Steps 4 and 5 are proposals.
+> numbers, for legends their publisher has described, and for dates. Steps 4 and 5 are proposals.
 
 Orbit answers questions on this site. It also stands beside a globe in
 Meteora, a walk-through virtual island, with its own copy of the
@@ -188,16 +187,21 @@ So the model is never asked to read one here:
   units its color bar shows. The top color is "157 and above", since the
   video holds no higher value, and clear is "below 10, or no data", so a
   clear place is never called safe.
+- With a `legend_description`, the model gets the publisher's words, in
+  quotes.
 - With only a picture, the model is told that it does not know, and sends
   the visitor to the legend.
 
-**Proposed next: a description on the dataset.** A publisher would write
-what the legend says beside the legend picture, and Orbit would read it.
-It would travel to other nodes as an optional wire field, and would serve
-as the picture's text for screen readers. In the STAC record it would be
-the `description` of the `legend` asset. A list of descriptions in this
-code was tried first and dropped: nodes hold different datasets, so a list
-by id serves only one of them.
+**A description on the dataset** (`legend_description`, migration 0066)
+fills that gap. A publisher writes what the legend says beside the
+picture, and Orbit reads it when the dataset has no usable numbers. It
+travels to other nodes as the optional wire field `legendDescription`, is
+the picture's text for screen readers, and is the `description` of the
+STAC record's `legend` asset. This site's own chat uses it too, in place
+of a reading by the model. No model here writes it: it is the publisher's to supply. A
+new picture without new words clears it. A list of descriptions in this
+code was tried first and dropped: nodes hold different datasets, so a
+list by id serves only one of them.
 
 Two things came out of asking the real model. Written as "0.64 to 1.3:
 yellow", it gave yellow the range after it; written color first, all 11
@@ -215,8 +219,8 @@ the Pacific, about 90 degrees").
 **Left out on purpose:** sending the model a picture of the globe, since
 it misreads far simpler ones, and reading values at a place, which 8
 datasets could support and which needs the place to say where the visitor
-is pointing. This site's own chat still has the model read the legend on
-each load, with the same model, until step 4.
+is pointing. This site's own chat still has the model read a legend nobody
+has described on each load, with the same model, until step 4.
 
 ## What it costs
 

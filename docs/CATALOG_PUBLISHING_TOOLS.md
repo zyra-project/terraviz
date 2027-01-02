@@ -170,6 +170,7 @@ demand.
 | Data asset | upload | Stream direct upload (video) or R2 presigned PUT (image). Shows transcode/upload progress. |
 | Thumbnail | upload | Optional; auto-generated from video frame at 0s if missing. |
 | Legend | upload | Image. |
+| What the legend says | textarea | Optional, `legend_description`. Plain text for screen readers, Orbit and other nodes. |
 | Closed captions | upload | VTT. Stream native or R2. |
 | Categories / keywords / tags | chip input | Free text + suggestions from existing values. |
 | Time range | start/end pickers | ISO 8601. Optional. |
@@ -204,6 +205,7 @@ plan deliberately leaves the door open to non-portal authoring
 | Data asset | mime ∈ format allowlist; size ≤ 10 GB (Stream upload ceiling); for image, recorded into `width`/`height` | Pre-upload mime check; inline preview after upload. |
 | Thumbnail | image/* with dimensions ≥ 256×256, ≤ 4096×4096; aspect ≈ 16:9 (warn if outside ±10%) | Crop tool offered when uploaded image's aspect is off. |
 | Legend | image/* same dimension caps as thumbnail; aspect free | — |
+| What the legend says | length ≤ 700 chars, never markup. An update or upload that replaces the legend without sending it clears it; words sent before the first legend are kept | A note asks for it to be checked when the picture changes. |
 | Closed captions | text/vtt only; size ≤ 1 MB; at least one cue parses | VTT parser runs in browser; surfaces line numbers on syntax error. |
 | Categories | each value and each facet name 1-80 chars, facet names with no control characters; max 6 values and 32 facets per dataset | Chip removal at 6; suggest from existing values. |
 | Keywords / tags | each ≤ 40 chars; lowercase normalized; max 20 per dataset | Suggest from existing values; warn on near-duplicate (Levenshtein ≤ 2). |
@@ -844,7 +846,8 @@ batch and under the write's own condition, so it exists exactly when
 the write lands (the node options are still audited after the write,
 best effort, like the rest of the publisher API). Four writes to a
 dataset row write no `dataset.*` row, and none touches its notice: a
-thumbnail, legend, caption or sphere thumbnail applied by `/complete`,
+thumbnail, legend, caption or sphere thumbnail applied by `/complete`
+(a new legend also clears `legend_description`, the words for the old one),
 the stamp that marks a row transcoding and its revert, and the
 background embedding and sphere-thumbnail jobs. A single
 dataset's choice is recorded on its `dataset.create` or

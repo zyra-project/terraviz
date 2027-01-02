@@ -94,6 +94,8 @@ export interface PublisherDatasetDetail extends PublisherDataset {
   data_ref: string
   thumbnail_ref: string | null
   legend_ref: string | null
+  /** What the legend picture says. Absent before migration 0066. */
+  legend_description?: string | null
   caption_ref: string | null
   // Render hints (Phase 3d typed metadata) — used by the globe-
   // thumbnail generator to render the dataset the way the live globe

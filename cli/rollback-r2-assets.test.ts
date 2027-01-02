@@ -79,6 +79,7 @@ interface RowState {
   title?: string
   thumbnail_ref: string | null
   legend_ref: string | null
+  legend_description?: string | null
   caption_ref: string | null
   color_table_ref: string | null
 }
@@ -147,12 +148,13 @@ describe('runRollbackR2Assets — single-row', () => {
     const row = makeRow({
       thumbnail_ref: 'r2:datasets/X/thumbnail.jpg',
       legend_ref: 'r2:datasets/X/legend.png',
+      legend_description: 'Red: 5.',
       caption_ref: 'r2:datasets/X/caption.vtt',
       color_table_ref: 'r2:datasets/X/color-table.png',
     })
     const { client, handles } = fakeClient({ row })
     const deleteR2Object = vi.fn(async () => ({ key: 'x', durationMs: 1 }))
-    const { ctx } = makeCtx(client, [row.id])
+    const { ctx, out } = makeCtx(client, [row.id])
     const code = await runRollbackR2Assets(ctx, {
       r2Config: R2_CONFIG,
       deleteR2Object,
@@ -165,6 +167,10 @@ describe('runRollbackR2Assets — single-row', () => {
     // matching NOAA URL recovered from the snapshot.
     const patchBodies = handles.updateDataset.mock.calls.map(c => c[1] as Record<string, unknown>)
     const merged = Object.assign({}, ...patchBodies)
+    // The picture that is back may be another one, so its words are
+    // printed for a person and not sent.
+    expect(patchBodies.some(b => 'legend_description' in b)).toBe(false)
+    expect(out.text()).toContain('Red: 5.')
     expect(merged).toMatchObject({
       thumbnail_ref: NOAA_THUMB,
       legend_ref: NOAA_LEGEND,

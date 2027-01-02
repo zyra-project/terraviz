@@ -57,6 +57,7 @@ CREATE TABLE datasets (
   sphere_thumbnail_ref    TEXT,                -- 2:1 equirectangular for mini-globe rendering
   sphere_thumbnail_ref_lg TEXT,                -- optional 1024x512 for hero use
   legend_ref         TEXT,
+  legend_description TEXT,                    -- what the legend picture says, in a person's words, ≤ 700 chars; cleared when the picture changes without new words (0066)
   caption_ref        TEXT,
   website_link       TEXT,
   start_time         TEXT,                    -- ISO 8601

@@ -388,8 +388,11 @@
     z-index: 10000;
     background: rgba(0,0,0,0.85);
     display: flex;
+    flex-direction: column;
     align-items: center;
-    justify-content: center;
+    justify-content: safe center;
+    gap: calc(1rem * var(--ui-scale));
+    overflow-y: auto;
     cursor: zoom-out;
 }
 .legend-modal-overlay.hidden { display: none; }
@@ -400,8 +403,29 @@
     border-radius: calc(6px * var(--ui-scale));
     box-shadow: 0 4px 40px rgba(0,0,0,0.6);
 }
+.legend-modal-img:has(+ .legend-modal-text:not([hidden])) {
+    max-height: 65vh;
+}
+.legend-modal-text {
+    flex: none;
+    max-width: min(90vw, 45rem);
+    margin: 0;
+    padding-block-end: calc(1rem * var(--ui-scale));
+    color: var(--color-text);
+    font-size: calc(0.95rem * var(--ui-scale));
+    line-height: 1.5;
+    white-space: pre-line;
+    overflow-wrap: anywhere;
+    cursor: text;
+}
+.legend-modal-text:focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: 4px;
+}
+.legend-modal-text[hidden] { display: none; }
 .legend-modal-close {
-    position: absolute;
+    /* Stays put when long words scroll the overlay. */
+    position: fixed;
     top: calc(1rem * var(--ui-scale));
     inset-inline-end: calc(1rem * var(--ui-scale));
     background: rgba(255,255,255,0.15);
